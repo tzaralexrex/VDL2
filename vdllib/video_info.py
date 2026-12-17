@@ -1,0 +1,151 @@
+# -*- coding: utf-8 -*-
+# Получение метаданных видео (yt-dlp extract_info) с ретраями
+# Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 690-828)
+
+import time
+import traceback
+from pathlib import Path
+
+from .config import COOKIES_GOOGLE, COOKIES_VK, MAX_RETRIES
+from .deps import DownloadError, Fore, Style, yt_dlp
+from .logger import log_debug
+
+def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None):
+    """
+    Получает информацию о видео/плейлисте через yt-dlp.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    log_debug(f"get_video_info: Итоговая платформа: {platform}, URL: {url}")
+    ydl_opts = {'quiet': True, 'skip_download': True}
+    if platform == "youtube" and ("list=" in url or "/playlist" in url):
+        ydl_opts['extract_flat'] = True
+    if cookie_file_path:
+        ydl_opts['cookiefile'] = cookie_file_path
+        log_debug(f"get_video_info: Используем cookiefile: {cookie_file_path}")
+    if cookiesfrombrowser:
+        ydl_opts['cookiesfrombrowser'] = cookiesfrombrowser
+        log_debug(f"get_video_info: Пробуем cookiesfrombrowser: {cookiesfrombrowser}")
+
+    log_debug(f"get_video_info: Запрос информации для URL: {url} с опциями: {ydl_opts}")
+
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            log_debug("get_video_info: Перед вызовом ydl.extract_info")
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            log_debug("get_video_info: После вызова ydl.extract_info")
+            if info is None:
+                log_debug("get_video_info: yt-dlp вернул None для info")
+                raise DownloadError("yt-dlp не вернул информацию (info=None)")
+            extractor = info.get('extractor', 'unknown')
+            info_type = info.get('_type', 'video')
+            log_debug(f"get_video_info: extractor={extractor}, _type={info_type}, title={info.get('title', 'N/A')}, id={info.get('id', 'N/A')}")
+            if cookie_file_path:
+                info['__cookiefile__'] = cookie_file_path
+            return info
+        except DownloadError as e:
+            err_text = str(e)
+            retriable = any(key in err_text for key in (
+                "Got error:", "read,", "Read timed out", "retry", "HTTP Error 5", "HTTP Error 429", "Too Many Requests"
+            ))
+            log_debug(f"get_video_info: Ошибка при вызове ydl.extract_info: {e}\n{traceback.format_exc()}")
+            if retriable and attempt < MAX_RETRIES:
+                print(Fore.YELLOW + f"Ошибка получения информации о видео (попытка {attempt}/{MAX_RETRIES}) – повтор через 5 с…" + Style.RESET_ALL)
+                time.sleep(5)
+                continue
+            else:
+                raise
+        except Exception as e:
+            log_debug(f"get_video_info: Ошибка при вызове ydl.extract_info: {e}\n{traceback.format_exc()}")
+            raise
+
+def is_video_unavailable_error(err):
+    """
+    Проверяет, относится ли ошибка к недоступности видео (премьера, удалено, скрыто и т.п.)
+    Поддержка: Windows, MacOS, Linux.
+    """
+    err_text = str(err).lower()
+    return any(x in err_text for x in [
+        "premiere", "not yet available", "is unavailable", "is private", "is scheduled",
+        "video unavailable", "this video is unavailable", "this video is private",
+        "this video is scheduled", "this video is not yet available", "has been removed",
+        "has been deleted", "is no longer available"
+    ])
+
+def safe_get_video_info(url: str, platform: str, cookie_file_to_use=None):
+    """
+    Безопасно получает информацию о видео, пробует разные куки и режимы.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    # Если путь к куки-файлу уже получен — используем его
+    if cookie_file_to_use:
+        try:
+            print(Fore.CYAN + "Получение информации о видео..." + Style.RESET_ALL)
+            return get_video_info(url, platform, cookie_file_to_use)
+        except DownloadError as err:
+            err_l = str(err).lower()
+            need_login = any(x in err_l for x in ("login", "403", "private", "sign in", "unauthorized"))
+            if not need_login:
+                raise
+            # Если требуется авторизация, пробуем cookiesfrombrowser
+            for browser in ("chrome", "firefox"):
+                try:
+                    log_debug(f"safe_get_video_info: Пробуем cookiesfrombrowser: {browser}")
+                    return get_video_info(url, platform, cookiesfrombrowser=browser)
+                except DownloadError as err2:
+                    log_debug(f"safe_get_video_info: cookiesfrombrowser {browser} не сработал: {err2}")
+                    continue
+            print(f"\nВидео требует авторизации, а получить рабочие куки автоматически не удалось.\n"
+                  f"Сохраните их вручную и положите файл сюда: {cookie_file_to_use}\n")
+            raise DownloadError("Видео требует авторизации, а получить рабочие куки автоматически не удалось. Пропуск.")
+
+    else:
+        # ----- generic -----
+        # порядок попыток: Google-куки → VK-куки → пользовательский cookies.txt → без куков
+        fallback_cookies = [
+            COOKIES_GOOGLE,      # cookies_google.txt
+            COOKIES_VK,          # cookies_vk.txt
+            "cookies.txt",       # универсальное имя
+        ]
+    
+        for cookie_file in fallback_cookies + [None]:          # None = без куков
+            if cookie_file and not Path(cookie_file).is_file():
+                # файла нет — пропускаем тихо
+                continue
+            try:
+                if cookie_file:
+                    log_debug(f"generic: пробуем куки «{cookie_file}»")
+                    cookie_path = cookie_file                  # берём файл как есть, без проверки домена
+                else:
+                    log_debug("generic: пробуем без куков")
+                    cookie_path = None
+    
+                return get_video_info(url, platform, cookie_path)
+    
+            except DownloadError as err:
+                err_l = str(err).lower()
+                need_login = any(x in err_l for x in
+                                 ("login", "403", "private", "sign in", "unauthorized"))
+                if not need_login:
+                    raise          # ошибка не про авторизацию → пробрасываем
+                continue           # иначе переходим к след. cookie-файлу
+        # (аналогично добавить попытку cookiesfrombrowser)
+        for browser in ("chrome", "firefox"):
+            try:
+                log_debug(f"safe_get_video_info: generic: Пробуем cookiesfrombrowser: {browser}")
+                return get_video_info(url, platform, cookiesfrombrowser=browser)
+            except DownloadError as err2:
+                log_debug(f"safe_get_video_info: generic: cookiesfrombrowser {browser} не сработал: {err2}")
+                continue
+        # --- все попытки провалились ---
+        from urllib.parse import urlparse
+        site_domain = urlparse(url).hostname or "неизвестный-домен"
+    
+        print(
+            f"\nВаш сайт ({site_domain}) требует авторизации, а попытки с Google/VK cookies не помогли.\n"
+            f"Авторизуйтесь на этом сайте в браузере и сохраните куки в файл "
+            f"cookies.txt (Netscape-формат). Затем поместите его рядом со скриптом и повторите попытку.\n"
+            f"Если ничего не помогло, возможно, ваш сайт просто не поддерживается. Извините.\n"
+        )
+    log_debug(f"generic: авторизация не удалась даже с cookies.txt для {site_domain}")
+    raise DownloadError(f"Не удалось получить рабочие куки для сайта {site_domain}, видео пропущено.")

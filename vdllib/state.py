@@ -1,0 +1,21 @@
+# -*- coding: utf-8 -*-
+# Изменяемое общее состояние (доступ через state.X)
+# Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 26-90)
+
+import platform
+
+system = platform.system().lower()
+
+# --- Глобальные переменные для хранения пользовательских настроек ---
+USER_SELECTED_SUB_LANGS = []           # Языки субтитров для интеграции
+USER_SELECTED_SUB_FORMAT = None        # Формат субтитров
+USER_INTEGRATE_SUBS = False           # Интегрировать субтитры в итоговый файл
+USER_KEEP_SUB_FILES = True             # Сохранять отдельные файлы субтитров
+USER_INTEGRATE_CHAPTERS = False        # Интегрировать главы
+USER_KEEP_CHAPTER_FILE = False         # Сохранять файл глав отдельно
+USER_SELECTED_VIDEO_CODEC = None       # Выбранный видеокодек
+USER_SELECTED_AUDIO_CODEC = None       # Выбранный аудиокодек
+USER_SELECTED_OUTPUT_FORMAT = None     # Итоговый формат файла
+USER_SELECTED_CHAPTER_FILENAME = None  # Имя файла глав
+USER_SELECTED_OUTPUT_NAME = None       # Имя итогового файла
+USER_SELECTED_OUTPUT_PATH = None       # Путь для сохранения

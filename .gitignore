@@ -1,0 +1,16 @@
+# Лог отладки
+debug.log
+
+# Файлы cookies
+cookies_*.txt
+
+# Временные файлы загрузки/метаданных
+*.ffmeta
+*.part
+
+# Python
+__pycache__/
+*.pyc
+
+# Папка скачивания по умолчанию
+Video/

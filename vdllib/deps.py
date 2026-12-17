@@ -1,0 +1,111 @@
+# -*- coding: utf-8 -*-
+# Автоустановка и импорт сторонних зависимостей, init colorama
+# Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 92-227)
+
+import importlib
+import subprocess
+import sys
+
+from .config import CHECK_VER
+from .logger import log_debug
+
+# --- Импорт функций для получения версии пакета (совместимость с Python <3.8) ---
+try:
+    from importlib.metadata import version as get_version, PackageNotFoundError
+except ImportError:
+    from importlib_metadata import version as get_version, PackageNotFoundError  # type: ignore
+
+# --- Импорт сторонних модулей через универсальную функцию ---
+requests = importlib.import_module('requests')
+packaging = importlib.import_module('packaging')
+from packaging.version import parse as parse_version
+from glob import glob
+
+## --- Универсальный импорт и автообновление внешних модулей ---
+## Используется для автоматической установки и обновления зависимостей
+def import_or_update(module_name, pypi_name=None, min_version=None, force_check=False):
+    """
+    Импортирует модуль, при необходимости устанавливает или обновляет его до актуальной версии с PyPI.
+    Поддержка: Windows, MacOS, Linux.
+    :param module_name: имя для importlib.import_module
+    :param pypi_name: имя пакета на PyPI (если отличается)
+    :param min_version: минимальная версия (опционально)
+    :param force_check: принудительно проверять версии даже если CHECK_VER=0
+    :return: импортированный модуль
+    """
+
+    # Определяем имя пакета для PyPI, если оно отличается от имени модуля
+    pypi_name = pypi_name or module_name
+
+    # Если не требуется проверка версии — просто импортируем модуль
+    if not CHECK_VER and not force_check:
+        try:
+            # Модуль не найден — выводим инструкцию для пользователя и завершаем работу
+            return importlib.import_module(module_name)
+        except ImportError:
+            # --- Модуль не найден — выводим инструкцию для пользователя и завершаем работу ---
+            log_debug(f"import_or_update: ImportError: {module_name} ({pypi_name}) не найден")
+            print(f"\n[!] Необходимый модуль {pypi_name} не установлен. Установите его вручную командой:\n    pip install {pypi_name}\nРабота невозможна.")
+            sys.exit(1)
+
+    # Полная проверка: наличие, версия, обновление
+    print(f"Проверяю наличие и актуальность модуля {pypi_name}", end='', flush=True)
+    try:
+        # Импортируем модуль
+        module = importlib.import_module(module_name)
+        # Проверяем актуальность версии через запрос к PyPI
+        try:
+            resp = requests.get(f"https://pypi.org/pypi/{pypi_name}/json", timeout=5)
+            if resp.ok:
+                latest = resp.json()['info']['version']
+                try:
+                    installed = get_version(pypi_name)
+                except PackageNotFoundError:
+                    # --- Если не удалось получить версию через metadata — пробуем через __version__ ---
+                    installed = getattr(module, '__version__', None)
+                # Если установленная версия меньше актуальной — обновляем
+                if installed and parse_version(installed) < parse_version(latest):
+                    print()
+                    print(f"[!] Доступна новая версия {pypi_name}: {installed} → {latest}. Обновляем...", end='', flush=True)
+                    log_debug(f"import_or_update: обновление {pypi_name}: {installed} → {latest}")
+                    subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade", pypi_name])
+                    module = importlib.reload(module)
+            print(" - OK")
+        except Exception as e:
+            # --- Ошибка при проверке или обновлении — выводим причину, но не прерываем работу ---
+            log_debug(f"import_or_update: ошибка проверки/обновления {pypi_name}: {e}")
+            print(f"[!] Не удалось проверить или обновить {pypi_name}: {e}")
+        # Проверяем минимально требуемую версию, если указана
+        if min_version:
+            try:
+                installed = get_version(pypi_name)
+            except PackageNotFoundError:
+                installed = getattr(module, '__version__', None)
+            if installed and parse_version(installed) < parse_version(min_version):
+                print()
+                print(f"[!] Требуется версия {min_version} для {pypi_name}, обновляем...")
+                log_debug(f"import_or_update: обновление до min_version {min_version}")
+                subprocess.check_call([sys.executable, "-m", "pip", "install", f"{pypi_name}>={min_version}"])
+                module = importlib.reload(module)
+        return module
+    except ImportError:
+        # --- Модуль не установлен — пробуем установить через pip ---
+        log_debug(f"import_or_update: ImportError: {module_name} ({pypi_name}) не установлен, пробуем установить через pip")
+        print(f"[!] {pypi_name} не установлен. Устанавливаем...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", pypi_name])
+        return importlib.import_module(module_name)
+
+# --- Импорт сторонних модулей с автоматической установкой/обновлением ---
+yt_dlp = import_or_update('yt_dlp', force_check=True)
+browser_cookie3 = import_or_update('browser_cookie3')
+colorama = import_or_update('colorama')
+psutil = import_or_update('psutil')
+# curl_cffi = import_or_update('curl_cffi')
+# pyppeteer = import_or_update('pyppeteer')
+ffmpeg = import_or_update('ffmpeg', 'ffmpeg-python')
+
+from yt_dlp.utils import DownloadError
+from browser_cookie3 import BrowserCookieError
+from colorama import init, Fore, Style
+
+init(autoreset=True)  # Инициализация colorama и автоматический сброс цвета после каждого print
