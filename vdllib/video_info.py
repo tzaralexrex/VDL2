@@ -6,7 +6,7 @@ import time
 import traceback
 from pathlib import Path
 
-from .config import COOKIES_GOOGLE, COOKIES_VK, MAX_RETRIES
+from .config import COOKIES_GOOGLE, COOKIES_VK, COOKIES_YT, MAX_RETRIES
 from .deps import DownloadError, Fore, Style, add_js_runtime, yt_dlp
 from .logger import log_debug
 
@@ -77,6 +77,28 @@ def safe_get_video_info(url: str, platform: str, cookie_file_to_use=None):
     Безопасно получает информацию о видео, пробует разные куки и режимы.
     Поддержка: Windows, MacOS, Linux.
     """
+    if platform == "youtube" and not cookie_file_to_use:
+        # YouTube без куки-файла: обычное извлечение. Generic-цикл с
+        # cookies_google/cookies_vk для YouTube не нужен и лишь дублирует запрос.
+        try:
+            return get_video_info(url, platform, None)
+        except DownloadError as err:
+            err_l = str(err).lower()
+            need_login = any(x in err_l for x in ("login", "403", "private", "sign in", "unauthorized"))
+            if not need_login:
+                raise
+        # Требуется авторизация: cookiesfrombrowser, затем понятная подсказка
+        for browser in ("chrome", "firefox"):
+            try:
+                log_debug(f"safe_get_video_info: Пробуем cookiesfrombrowser: {browser}")
+                return get_video_info(url, platform, cookiesfrombrowser=browser)
+            except DownloadError as err2:
+                log_debug(f"safe_get_video_info: cookiesfrombrowser {browser} не сработал: {err2}")
+                continue
+        print(f"\nВидео требует авторизации, а получить рабочие куки автоматически не удалось.\n"
+              f"Сохраните куки в файл {COOKIES_YT} (Netscape-формат, рядом со скриптом) и повторите.\n")
+        raise DownloadError("Видео требует авторизации, а получить рабочие куки автоматически не удалось. Пропуск.")
+
     # Если путь к куки-файлу уже получен — используем его
     if cookie_file_to_use:
         try:

@@ -10,12 +10,33 @@ from . import state
 from .deps import BrowserCookieError, DownloadError, Fore, Style, add_js_runtime, browser_cookie3, yt_dlp
 from .logger import log_debug
 
+def _is_appbound_error(msg: str) -> bool:
+    """True, если браузер не отдал куки из-за App-Bound Encryption (Chromium 127+)."""
+    msg = msg.lower()
+    return ('key for cookie decryption' in msg
+            or 'dpapi' in msg
+            or 'mac check failed' in msg
+            or 'app-bound' in msg
+            or 'appbound' in msg)
+
+
 def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) -> bool:
     """
     Проверяет, «жив» ли куки-файл по реальной ссылке (например, на видео).
     Если test_url не задан, используется главная страница платформы.
     Поддержка: Windows, MacOS, Linux.
     """
+    # --- Быстрая проверка формата: JSON-экспорты yt-dlp не читает ---
+    try:
+        with open(cookie_path, 'r', encoding='utf-8', errors='replace') as fh:
+            head = fh.read(256).lstrip()
+        if head[:1] in ('{', '['):
+            print(Fore.RED + f"Файл {cookie_path} сохранён в формате JSON - yt-dlp читает только Netscape-формат. "
+                  "Экспортируйте куки расширением «Get cookies.txt LOCALLY»." + Style.RESET_ALL)
+            log_debug(f"cookie_file_is_valid: {cookie_path} - JSON вместо Netscape, yt-dlp не проверялся.")
+            return False
+    except OSError:
+        pass
     if not test_url:
         # Если не указана тестовая ссылка — используем главную страницу платформы
         test_url = "https://www.youtube.com" if platform == "youtube" else "https://www.facebook.com"
@@ -31,9 +52,17 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) 
         with yt_dlp.YoutubeDL(add_js_runtime(opts)) as ydl:
             ydl.extract_info(test_url, download=False)
         return True
-    except DownloadError:
+    except DownloadError as e:
+        # Показываем реальную причину отказа - без неё «не прошёл проверку» неинформативно
+        reason = str(e).strip()
+        if len(reason) > 300:
+            reason = reason[:300] + '…'
+        print(Fore.YELLOW + f"    Куки отклонены, причина: {reason}" + Style.RESET_ALL)
+        log_debug(f"cookie_file_is_valid: куки отклонены: {reason}")
         return False
     except Exception:
+        print(Fore.YELLOW + "    Куки не проверены из-за непредвиденной ошибки (подробности в debug.log)." + Style.RESET_ALL)
+        log_debug(f"cookie_file_is_valid: непредвиденная ошибка:\n{traceback.format_exc()}")
         return False
 
 def save_cookies_to_netscape_file(cj: http.cookiejar.CookieJar, filename: str):
@@ -88,9 +117,10 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
     # 2. Попытка извлечь куки из браузера
     if state.system == "darwin":
         print(Fore.YELLOW + "Safari не поддерживается для автоматического получения куков. Используйте Chrome или Firefox, либо экспортируйте куки вручную." + Style.RESET_ALL)
-    browsers_to_try = ['chrome', 'firefox']
+    browsers_to_try = ['chrome', 'edge', 'firefox']
     browser_functions = {
         'chrome': browser_cookie3.chrome,
+        'edge': browser_cookie3.edge,
         'firefox': browser_cookie3.firefox,
     }
 
@@ -137,6 +167,11 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
 
         except BrowserCookieError as e:
             # Ошибка специфична для browser_cookie3 — выводим причину
+            if browser in ('chrome', 'edge') and _is_appbound_error(str(e)):
+                print(Fore.YELLOW +
+                      f"    {browser.capitalize()} защищает куки App-Bound Encryption (браузеры на Chromium 127+): "
+                      "расшифровать их сторонней программой нельзя ни при открытом, ни при закрытом браузере. "
+                      "Экспортируйте куки расширением вручную (подсказка ниже)." + Style.RESET_ALL)
             print(Fore.RED + f"Не удалось получить куки из браузера ({browser}) для {platform.capitalize()}: {e}" + Style.RESET_ALL)
             log_debug(f"BrowserCookieError при получении куков из {browser} для {platform.capitalize()}:\n{traceback.format_exc()}")
         except Exception as e:
@@ -144,9 +179,15 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
             print(Fore.RED + f"Произошла непредвиденная ошибка при попытке получить куки из {browser} для {platform.capitalize()}: {e}" + Style.RESET_ALL)
             log_debug(f"Общая ошибка при получении куков из {browser} для {platform.capitalize()}:\n{traceback.format_exc()}")
 
-    # Если не удалось получить куки ни одним способом — выводим инструкцию для пользователя
-    print(Fore.YELLOW + f"Не удалось автоматически получить куки для {platform.capitalize()}. "
-                        f"Для загрузки приватных видео {platform.capitalize()}, пожалуйста, "
-                        f"экспортируйте куки в файл {cookie_file} вручную (например, с помощью расширения браузера)." + Style.RESET_ALL)
+    # Если не удалось получить куки ни одним способом — даём понятную инструкцию
+    print(Fore.YELLOW +
+          f"Не удалось автоматически получить куки для {platform.capitalize()}.\n"
+          f"Как получить их вручную:\n"
+          f"  1) Установите расширение «Get cookies.txt LOCALLY» (Chrome/Edge/Firefox);\n"
+          f"  2) Залогиньтесь на {platform.capitalize()} в браузере и экспортируйте куки\n"
+          f"     через расширение в формате Netscape;\n"
+          f"  3) Сохраните файл как {cookie_file} в папку скрипта (рядом с vdl.py)\n"
+          f"     и запустите скачивание снова - файл будет проверен и использован."
+          + Style.RESET_ALL)
     log_debug(f"Автоматическое получение куков для {platform.capitalize()} не удалось.")
     return None

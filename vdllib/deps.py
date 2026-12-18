@@ -122,11 +122,25 @@ init(autoreset=True)  # Инициализация colorama и автомати�
 _JS_HINT_SHOWN = False
 
 
-def find_js_runtime(root=None):
+def _known_deno_paths(home=None):
+    """Стандартные пути установки deno (официальный установщик и winget)."""
+    home = home or os.path.expanduser("~")
+    paths = [
+        os.path.join(home, '.deno', 'bin', 'deno.exe'),
+        os.path.join(home, '.deno', 'bin', 'deno'),
+    ]
+    local = os.environ.get('LOCALAPPDATA')
+    if local:
+        paths.append(os.path.join(local, 'Microsoft', 'WinGet', 'Links', 'deno.exe'))
+    return paths
+
+
+def find_js_runtime(root=None, home=None):
     """
     Ищет доступный JS-рантайм и возвращает значение параметра yt-dlp
     js_runtimes ({'имя': {'path': путь}}) или None.
-    Приоритет: deno рядом со скриптом -> deno в PATH -> node -> bun.
+    Приоритет: deno рядом со скриптом -> deno в PATH -> node -> bun ->
+    стандартные папки установки deno (winget, ~/.deno/bin).
     deno в PATH параметра не требует (дефолт yt-dlp), в этом случае None.
     Если рантаймов нет - один раз за запуск печатает подсказку по установке.
     """
@@ -144,14 +158,21 @@ def find_js_runtime(root=None):
             if name == 'deno':
                 return None  # deno в PATH yt-dlp найдёт сам
             return {name: {'path': p}}
+    # deno не найден в PATH: проверяем стандартные папки установки напрямую -
+    # PATH уже открытого терминала может быть устаревшим после winget-установки
+    for p in _known_deno_paths(home=home):
+        if os.path.isfile(p):
+            return {'deno': {'path': p}}
     if not _JS_HINT_SHOWN:
         _JS_HINT_SHOWN = True
         print(Fore.YELLOW +
               "\n[!] Не найден JavaScript-рантайм (deno/node/bun) для расшифровки YouTube-сигнатур.\n"
               "    Без него yt-dlp может терять часть форматов YouTube. Рекомендую установить deno:\n"
               "    winget install DenoLand.Deno\n"
+              "    после установки откройте НОВОЕ окно терминала (текущее не видит обновлённый PATH);\n"
               "    либо скачайте deno.exe с https://github.com/denoland/deno/releases\n"
-              "    и положите его в папку скрипта рядом с vdl.py (прописывать в PATH не нужно)."
+              "    и положите его в папку скрипта рядом с vdl.py (прописывать в PATH не нужно).\n"
+              "    Стандартные папки установки (winget, ~/.deno/bin) скрипт проверяет сам."
               + Style.RESET_ALL)
     return None
 
