@@ -178,8 +178,13 @@ def find_js_runtime(root=None, home=None):
 
 
 def add_js_runtime(opts):
-    """Добавляет в словарь опций yt-dlp параметр js_runtimes (если рантайм найден)."""
+    """Добавляет в словарь опций yt-dlp js_runtimes (если рантайм найден)
+    и разрешение на remote-компоненты EJS."""
     js = find_js_runtime()
     if js:
         opts['js_runtimes'] = js
+    # Скрипты решения challenge (n-функция) yt-dlp скачивает с GitHub только
+    # с явным разрешением: без них «n challenge solving failed» и
+    # «Only images are available». Скачиваются один раз, кэшируются yt-dlp.
+    opts.setdefault('remote_components', ['ejs:github'])
     return opts

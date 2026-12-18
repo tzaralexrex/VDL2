@@ -28,13 +28,48 @@ def _safe_copy(obj):
         return obj
 
 
+def _needs_cookies(err_text):
+    """True, если ошибка похожа на требующую авторизации (куки могут помочь)."""
+    t = str(err_text).lower()
+    return any(x in t for x in (
+        "sign in", "login", "log in", "members", "private", "age", "bot",
+        "requested format is not available", "only images are available",
+        "403", "unauthorized",
+    ))
+
+
 def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None):
     """
     Получает информацию о видео/плейлисте через yt-dlp.
     Повторные запросы того же URL в течение 5 минут берутся из кэша.
+    Для YouTube куки подключаются только если без них не вышло: залогиненная
+    сессия без PO-токена получает от веб-клиента лишь сторборды
+    («Only images are available»), тогда как без куков потоки отдаются.
     Поддержка: Windows, MacOS, Linux.
     """
     log_debug(f"get_video_info: Итоговая платформа: {platform}, URL: {url}")
+
+    if platform == "youtube" and (cookie_file_path or cookiesfrombrowser):
+        # Попытка без куков: публичные видео так и качаются. Если недавно для
+        # этого URL куки уже понадобились (маркер в кэше) - сразу с куками.
+        flat = True if ("list=" in url or "/playlist" in url) else None
+        nc_key = (url, platform, None, None, flat)
+        neg = _INFO_CACHE.get(nc_key)
+        if not (neg is not None and (time.time() - neg[0]) < _INFO_CACHE_TTL
+                and isinstance(neg[1], dict) and neg[1].get('__needs_cookies__')):
+            try:
+                return _get_video_info_uncached(url, platform, None, None)
+            except DownloadError as e:
+                if not _needs_cookies(str(e)):
+                    raise
+                _INFO_CACHE[nc_key] = (time.time(), {'__needs_cookies__': True})
+                log_debug(f"get_video_info: без куков не вышло, повторяем с куками: {str(e)[:200]}")
+
+    return _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser)
+
+
+def _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser):
+    """Реальное извлечение (ретраи + кэш); выбор куков сделан вызывающим."""
     ydl_opts = {'quiet': True, 'skip_download': True}
     if platform == "youtube" and ("list=" in url or "/playlist" in url):
         ydl_opts['extract_flat'] = True
@@ -47,7 +82,8 @@ def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None
 
     cache_key = (url, platform, cookie_file_path, cookiesfrombrowser, ydl_opts.get('extract_flat'))
     cached = _INFO_CACHE.get(cache_key)
-    if cached is not None and (time.time() - cached[0]) < _INFO_CACHE_TTL:
+    if (cached is not None and (time.time() - cached[0]) < _INFO_CACHE_TTL
+            and not (isinstance(cached[1], dict) and cached[1].get('__needs_cookies__'))):
         log_debug("get_video_info: беру info из кэша (запрашивалось менее 5 минут назад)")
         return _safe_copy(cached[1])
 
@@ -82,6 +118,11 @@ def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None
                 time.sleep(5)
                 continue
             else:
+                if ("requested format is not available" in err_text.lower()
+                        or "only images" in err_text.lower()):
+                    print(Fore.YELLOW + "    YouTube не отдал видеопотоки (только сторборды). "
+                          "Обычно это бот-чек или PO-токен-гейт залогиненной сессии; "
+                          "куки подключаются автоматически, если они могут помочь." + Style.RESET_ALL)
                 raise
         except Exception as e:
             log_debug(f"get_video_info: Ошибка при вызове ydl.extract_info: {e}\n{traceback.format_exc()}")

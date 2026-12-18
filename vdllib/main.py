@@ -113,6 +113,10 @@ def main():
                     cookie_file_to_use = None
 
                 info = get_video_info(url, platform, cookie_file_to_use)
+                # Куки для скачивания - только те, что реально использовались
+                # при извлечении: публичные YouTube-видео качаются без кук,
+                # иначе PO-токен-гейт отдаёт лишь сторборды
+                cookie_file_to_use = info.get('__cookiefile__')
                 break  # если успешно, выходим из цикла
             except DownloadError as e:
                 err_text = str(e).lower()
