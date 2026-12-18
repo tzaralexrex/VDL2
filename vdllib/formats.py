@@ -1,9 +1,60 @@
 # -*- coding: utf-8 -*-
 # Выбор и поиск видео/аудио форматов
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 830-2057)
+# 2026-12: приоритет оригинальной аудиодорожки перед автопереводом (YouTube-дубляж)
 
 from .deps import Fore, Style
 from .logger import log_debug
+
+# --- Классификация аудиодорожек: оригинал vs перевод (автодубляж YouTube) ---
+# yt-dlp помечает дорожки YouTube полями:
+#   language             - код языка дорожки (например 'ru', 'en-US')
+#   language_preference  - 10 = оригинал, 5 = региональный default (обычно автоперевод),
+#                          -10 = аудиоописание, -1 = прочий перевод
+#   format_note          - displayName дорожки + суффиксы '(original)'/'(default)'
+# Маркировка включается только если в списке найден оригинал: без такого якоря
+# отличить перевод от оригинала нельзя (обычные сайты без мультидорожек).
+ORIGINAL_LANG_PREFERENCE = 10
+_AUDIO_KIND_RANK = {"orig": 0, None: 1, "dub": 2, "desc": 3}
+
+
+def _audio_kind(f):
+    """Тип аудиодорожки: 'orig' | 'dub' | 'desc' | None."""
+    low = f.get("format_note") or ""
+    if f.get("audio_track_name"):
+        low += " " + f["audio_track_name"]
+    low = low.lower()
+    pref = f.get("language_preference")
+    if "original" in low or pref == ORIGINAL_LANG_PREFERENCE:
+        return "orig"
+    if "descriptive" in low or pref == -10:
+        return "desc"
+    if f.get("language"):
+        return "dub"
+    return None
+
+
+def classify_audio_tracks(audio_formats):
+    """Возвращает {format_id: тип} дорожек; {} если оригинал не найден."""
+    kinds = {f.get("format_id"): _audio_kind(f) for f in audio_formats}
+    if "orig" not in kinds.values():
+        return {}
+    return kinds
+
+
+def _track_label(f, kind):
+    """Подпись дорожки для таблицы: 'ru (оригинал)', 'en-US (перевод)'…"""
+    lang = f.get("language") or ""
+    if kind == "orig":
+        text = "оригинал"
+    elif kind == "dub":
+        text = "перевод"
+    elif kind == "desc":
+        text = "аудиоописание"
+    else:
+        return lang
+    return f"{lang} ({text})" if lang else f"({text})"
+
 
 def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
     """
@@ -57,7 +108,10 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
         default_video = len(video_formats) - 1
         log_debug(f"mp4 не найден, default_video={default_video}")   
 
+    kinds = classify_audio_tracks(audio_formats)
+    # Сначала оригинальные дорожки, потом переводы (внутри групп - по abr)
     audio_formats.sort(key=lambda f: (
+        _AUDIO_KIND_RANK.get(kinds.get(f.get("format_id")), 1),
         f.get("abr") or 0,
         '-drc' in f.get("format_id", "")
     ))
@@ -133,7 +187,18 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
             ext    = f.get("ext", "?")
             abr    = f.get("abr") or "?"
             acodec = f.get("acodec", "?")
-            print(f"{i}: {fmt_id}  –  {ext}  –  {abr} kbps  –  {acodec}")
+            label  = _track_label(f, kinds.get(f.get("format_id")))
+            suffix = f"  –  {label}" if label else ""
+            print(f"{i}: {fmt_id}  –  {ext}  –  {abr} kbps  –  {acodec}{suffix}")
+
+        if any(k == "dub" for k in kinds.values()):
+            print(
+                Fore.YELLOW
+                + "\nОбнаружены переведённые аудиодорожки (отмечены «перевод»). "
+                  "По умолчанию предлагается оригинал; чтобы скачать автоперевод, "
+                  "укажите его номер в списке."
+                + Style.RESET_ALL
+            )
 
         # --- таблица совместимости контейнер/аудио-расширения ---
         compat = {
@@ -154,8 +219,9 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
             if f.get("ext", "").lower() in allowed
         ]
         if compatible_audios:
-            # Сортируем по abr (по убыванию) и без -drc
+            # Сначала оригинал (если есть), потом без drc, затем по убыванию abr
             compatible_audios.sort(key=lambda x: (
+                _AUDIO_KIND_RANK.get(kinds.get(x[1].get("format_id")), 1),
                 '-drc' in x[1].get("format_id", ""),  # сначала без drc
                 -(x[1].get("abr") or 0)               # потом по убыванию abr
             ))
@@ -253,13 +319,20 @@ def find_best_video(formats, ref_ext):
 def find_best_audio(formats, ref_ext):
     """
     Ищет лучший аудиоформат по расширению.
+    При наличии оригинальной дорожки предпочитает её переводам.
     Поддержка: Windows, MacOS, Linux.
     """
+    audio_pool = [f for f in formats if f.get('acodec') != 'none' and f.get('vcodec') == 'none']
+    kinds = classify_audio_tracks(audio_pool)
+
+    def pick_best(candidates):
+        if not candidates:
+            return None
+        originals = [f for f in candidates if kinds.get(f.get("format_id")) == "orig"]
+        return max(originals or candidates, key=lambda f: (f.get('abr') or 0))
+
     compatible_exts = get_compatible_exts(ref_ext)
-    candidates = [f for f in formats if f.get('acodec') != 'none' and f.get('vcodec') == 'none' and f.get('ext') in compatible_exts]
+    candidates = [f for f in audio_pool if f.get('ext') in compatible_exts]
     if candidates:
-        return max(candidates, key=lambda f: (f.get('abr') or 0))
-    candidates = [f for f in formats if f.get('acodec') != 'none' and f.get('vcodec') == 'none']
-    if candidates:
-        return max(candidates, key=lambda f: (f.get('abr') or 0))
-    return None
+        return pick_best(candidates)
+    return pick_best(audio_pool)
