@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES
 from .cookies import get_cookies_for_platform
-from .deps import DownloadError, Fore, Style, psutil, requests, yt_dlp
+from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, yt_dlp
 from .ffmpeg_utils import detect_ffmpeg_path
 from .fs_utils import parse_selection
 from .logger import log_debug
@@ -112,7 +112,7 @@ def fallback_download(url):
             sel = input(Fore.CYAN + "Скачать этот поток? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             if sel in ("", "1"):
                 try:
-                    with yt_dlp.YoutubeDL({'outtmpl': '%(title)s.%(ext)s'}) as ydl:
+                    with yt_dlp.YoutubeDL(add_js_runtime({'outtmpl': '%(title)s.%(ext)s'})) as ydl:
                         ydl.download([playlist_links[0]])
                 except Exception as e:
                     print(Fore.RED + f"Ошибка при скачивании потока: {e}" + Style.RESET_ALL)
@@ -203,7 +203,7 @@ def fallback_download(url):
             for abs_link in valid_links:
                 try:
                     print(Fore.YELLOW + f"\nСкачивание: {abs_link}" + Style.RESET_ALL)
-                    with yt_dlp.YoutubeDL({'outtmpl': '%(title)s.%(ext)s'}) as ydl:
+                    with yt_dlp.YoutubeDL(add_js_runtime({'outtmpl': '%(title)s.%(ext)s'})) as ydl:
                         ydl.download([abs_link])
                 except Exception as e:
                     print(Fore.RED + f"Ошибка при скачивании {abs_link}: {e}" + Style.RESET_ALL)
@@ -358,7 +358,7 @@ def download_video(
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             log_debug(f"Запуск yt-dlp, попытка {attempt}/{MAX_RETRIES}: {ydl_opts}")
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            with yt_dlp.YoutubeDL(add_js_runtime(ydl_opts)) as ydl:
                 ydl.download([url])
 
             # ---- поиск итогового файла ----

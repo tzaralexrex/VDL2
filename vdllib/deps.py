@@ -3,6 +3,8 @@
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 92-227)
 
 import importlib
+import os
+import shutil
 import subprocess
 import sys
 
@@ -109,3 +111,54 @@ from browser_cookie3 import BrowserCookieError
 from colorama import init, Fore, Style
 
 init(autoreset=True)  # Инициализация colorama и автоматический сброс цвета после каждого print
+
+# --- Поиск JS-рантайма для yt-dlp (механизм EJS у YouTube) ---
+# Свежие версии yt-dlp расшифровывают сигнатуры YouTube внешним JS-рантаймом.
+# Поддерживаются (по приоритету): deno, node, quickjs, bun; по умолчанию
+# включён только deno, остальные нужно включать явно параметром js_runtimes
+# вида {'node': {'path': '<путь к бинарнику>'}}.
+# Предупреждение yt-dlp "No supported JavaScript runtime..." означает, что
+# рантайм не найден и часть форматов YouTube может отсутствовать.
+_JS_HINT_SHOWN = False
+
+
+def find_js_runtime(root=None):
+    """
+    Ищет доступный JS-рантайм и возвращает значение параметра yt-dlp
+    js_runtimes ({'имя': {'path': путь}}) или None.
+    Приоритет: deno рядом со скриптом -> deno в PATH -> node -> bun.
+    deno в PATH параметра не требует (дефолт yt-dlp), в этом случае None.
+    Если рантаймов нет - один раз за запуск печатает подсказку по установке.
+    """
+    global _JS_HINT_SHOWN
+    if root is None:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # deno.exe, положенный в папку скрипта, работает без прописки в PATH
+    for exe in ('deno.exe', 'deno'):
+        p = os.path.join(root, exe)
+        if os.path.isfile(p):
+            return {'deno': {'path': p}}
+    for name in ('deno', 'node', 'bun'):
+        p = shutil.which(name)
+        if p:
+            if name == 'deno':
+                return None  # deno в PATH yt-dlp найдёт сам
+            return {name: {'path': p}}
+    if not _JS_HINT_SHOWN:
+        _JS_HINT_SHOWN = True
+        print(Fore.YELLOW +
+              "\n[!] Не найден JavaScript-рантайм (deno/node/bun) для расшифровки YouTube-сигнатур.\n"
+              "    Без него yt-dlp может терять часть форматов YouTube. Рекомендую установить deno:\n"
+              "    winget install DenoLand.Deno\n"
+              "    либо скачайте deno.exe с https://github.com/denoland/deno/releases\n"
+              "    и положите его в папку скрипта рядом с vdl.py (прописывать в PATH не нужно)."
+              + Style.RESET_ALL)
+    return None
+
+
+def add_js_runtime(opts):
+    """Добавляет в словарь опций yt-dlp параметр js_runtimes (если рантайм найден)."""
+    js = find_js_runtime()
+    if js:
+        opts['js_runtimes'] = js
+    return opts

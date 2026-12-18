@@ -7,7 +7,7 @@ import traceback
 from pathlib import Path
 
 from . import state
-from .deps import BrowserCookieError, DownloadError, Fore, Style, browser_cookie3, yt_dlp
+from .deps import BrowserCookieError, DownloadError, Fore, Style, add_js_runtime, browser_cookie3, yt_dlp
 from .logger import log_debug
 
 def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) -> bool:
@@ -28,7 +28,7 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) 
         # extract_flat только для YouTube-плейлистов!
         if platform == "youtube":
             opts["extract_flat"] = True
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        with yt_dlp.YoutubeDL(add_js_runtime(opts)) as ydl:
             ydl.extract_info(test_url, download=False)
         return True
     except DownloadError:

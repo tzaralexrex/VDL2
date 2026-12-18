@@ -7,7 +7,7 @@ import traceback
 from pathlib import Path
 
 from .config import COOKIES_GOOGLE, COOKIES_VK, MAX_RETRIES
-from .deps import DownloadError, Fore, Style, yt_dlp
+from .deps import DownloadError, Fore, Style, add_js_runtime, yt_dlp
 from .logger import log_debug
 
 def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None):
@@ -31,7 +31,7 @@ def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             log_debug("get_video_info: Перед вызовом ydl.extract_info")
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            with yt_dlp.YoutubeDL(add_js_runtime(ydl_opts)) as ydl:
                 info = ydl.extract_info(url, download=False)
             log_debug("get_video_info: После вызова ydl.extract_info")
             if info is None:
