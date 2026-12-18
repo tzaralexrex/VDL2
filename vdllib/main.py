@@ -940,12 +940,6 @@ def main():
 
     if final_file and output_format.lower() == 'mkv':
         log_debug(f"Финальная проверка MKV-файла: {final_file}")
-        # Собираем ожидаемые параметры
-        expected_video_codec = video_codec if 'video_codec' in locals() else None
-        expected_audio_codec = audio_codec if 'audio_codec' in locals() else None
-        expected_sub_langs = subs_to_integrate_langs if integrate_subs else []
-        expected_chapters = integrate_chapters
-
         ok = check_mkv_integrity(
             final_file,
             expected_video_codec=state.USER_SELECTED_VIDEO_CODEC,

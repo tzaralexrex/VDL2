@@ -121,10 +121,12 @@ def mux_mkv_with_subs_and_chapters(
             # metadata для субтитровых дорожек
             ffmpeg_cmd += [f'-metadata:s:s:{sub_idx}', f'language={lang}']
 
-    # Если есть файл глав (поместим его последним входом), укажем -map_metadata на индекс последнего входа
+    # Если есть файл глав (поместим его последним входом), берём из него
+    # и глобальные метаданные, и главы (иначе главы могут взяться из входа 0)
     if chap_path:
         metadata_input_index = len([input_paths[0]] + sub_paths)  # индекс входа с метаданными
         ffmpeg_cmd += ['-map_metadata', str(metadata_input_index)]
+        ffmpeg_cmd += ['-map_chapters', str(metadata_input_index)]
 
     # Карта дорожек: основной поток — map 0, субтитры — последующие индексы
     ffmpeg_cmd += ['-map', '0']
@@ -200,6 +202,44 @@ def mux_mkv_with_subs_and_chapters(
 
     return True
 
+# Теги кодеков из yt-dlp/mp4 (codec_tag_string) -> codec_name из ffprobe.
+# Без сопоставления проверка всегда ложно проваливалась: метка avc1.4D400C
+# никогда не входит в codec_name 'h264', а mp4a.40.5 - в 'aac'.
+_CODEC_FAMILY = {
+    'avc1': 'h264', 'avc3': 'h264', 'h264': 'h264', 'x264': 'h264',
+    'hvc1': 'hevc', 'hev1': 'hevc', 'hevc': 'hevc',
+    'vp09': 'vp9', 'vp9': 'vp9',
+    'vp08': 'vp8', 'vp8': 'vp8',
+    'av01': 'av1', 'av1': 'av1',
+    'mp4v': 'mpeg4', 'mpeg4': 'mpeg4',
+    'mp4a': 'aac', 'aac': 'aac',
+    'opus': 'opus',
+    'vorbis': 'vorbis',
+    'ec-3': 'eac3', 'eac3': 'eac3',
+    'ac-3': 'ac3', 'ac3': 'ac3',
+    'flac': 'flac',
+    'alac': 'alac',
+}
+
+
+def _codec_matches(expected, stream):
+    """Сравнивает метку кодека yt-dlp (avc1.4D400C, mp4a.40.5) с codec_name из ffprobe (h264, aac)."""
+    if not expected:
+        return True
+    exp = str(expected).strip().lower()
+    name = (stream.get('codec_name') or '').strip().lower()
+    if not name:
+        return False
+    if exp == name:
+        return True
+    base = exp.split('.')[0]  # avc1.4D400C -> avc1; mp4a.40.5 -> mp4a
+    family = _CODEC_FAMILY.get(base) or _CODEC_FAMILY.get(exp)
+    if family:
+        return family == name
+    # Неизвестный тег - прежняя эвристика по подстроке
+    return exp in name or base in name
+
+
 def check_mkv_integrity(filepath, expected_video_codec=None, expected_audio_codec=None, expected_sub_langs=None, expected_chapters=False):
     """
     Проверяет, что в MKV-файле присутствуют нужные дорожки (видео, аудио, субтитры, главы).
@@ -209,16 +249,19 @@ def check_mkv_integrity(filepath, expected_video_codec=None, expected_audio_code
     Поддержка: Windows, MacOS, Linux.
     """
     try:
-        probe = ffmpeg.probe(filepath)
+        # show_chapters=None ffmpeg-python превращает в флаг -show-chapters:
+        # без него probe вообще не возвращает ключ 'chapters', и проверка глав
+        # ложно проваливалась после каждой сборки (двойная интеграция в логах)
+        probe = ffmpeg.probe(filepath, show_chapters=None)
         streams = probe.get('streams', [])
         video_ok = audio_ok = subs_ok = chaps_ok = True
 
         # Проверка видео
         if expected_video_codec:
-            video_ok = any(s['codec_type'] == 'video' and expected_video_codec in s.get('codec_name', '') for s in streams)
+            video_ok = any(s.get('codec_type') == 'video' and _codec_matches(expected_video_codec, s) for s in streams)
         # Проверка аудио
         if expected_audio_codec:
-            audio_ok = any(s['codec_type'] == 'audio' and expected_audio_codec in s.get('codec_name', '') for s in streams)
+            audio_ok = any(s.get('codec_type') == 'audio' and _codec_matches(expected_audio_codec, s) for s in streams)
         # Проверка субтитров
         if expected_sub_langs:
             found_langs = [s.get('tags', {}).get('language', '').lower() for s in streams if s['codec_type'] == 'subtitle']

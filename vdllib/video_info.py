@@ -2,17 +2,36 @@
 # Получение метаданных видео (yt-dlp extract_info) с ретраями
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 690-828)
 
+import copy
 import time
 import traceback
+from collections import OrderedDict
 from pathlib import Path
 
 from .config import COOKIES_GOOGLE, COOKIES_VK, COOKIES_YT, MAX_RETRIES
 from .deps import DownloadError, Fore, Style, add_js_runtime, yt_dlp
 from .logger import log_debug
 
+# Кэш извлечённой информации: за один прогон get_video_info вызывается
+# несколько раз (выбор формата, проверка live, скачивание), и каждый реальный
+# запрос к YouTube занимает 5-30 секунд.
+_INFO_CACHE = OrderedDict()  # ключ -> (time.time(), info)
+_INFO_CACHE_TTL = 300        # секунд доверия кэшу (пользователь выбирает параметры)
+_INFO_CACHE_MAX = 8          # максимум записей, старейшие вытесняются
+
+
+def _safe_copy(obj):
+    """deepcopy с запасным вариантом: у ленивых плейлист-объектов yt-dlp копия может не получиться."""
+    try:
+        return copy.deepcopy(obj)
+    except Exception:
+        return obj
+
+
 def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None):
     """
     Получает информацию о видео/плейлисте через yt-dlp.
+    Повторные запросы того же URL в течение 5 минут берутся из кэша.
     Поддержка: Windows, MacOS, Linux.
     """
     log_debug(f"get_video_info: Итоговая платформа: {platform}, URL: {url}")
@@ -25,6 +44,12 @@ def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None
     if cookiesfrombrowser:
         ydl_opts['cookiesfrombrowser'] = cookiesfrombrowser
         log_debug(f"get_video_info: Пробуем cookiesfrombrowser: {cookiesfrombrowser}")
+
+    cache_key = (url, platform, cookie_file_path, cookiesfrombrowser, ydl_opts.get('extract_flat'))
+    cached = _INFO_CACHE.get(cache_key)
+    if cached is not None and (time.time() - cached[0]) < _INFO_CACHE_TTL:
+        log_debug("get_video_info: беру info из кэша (запрашивалось менее 5 минут назад)")
+        return _safe_copy(cached[1])
 
     log_debug(f"get_video_info: Запрос информации для URL: {url} с опциями: {ydl_opts}")
 
@@ -42,6 +67,9 @@ def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None
             log_debug(f"get_video_info: extractor={extractor}, _type={info_type}, title={info.get('title', 'N/A')}, id={info.get('id', 'N/A')}")
             if cookie_file_path:
                 info['__cookiefile__'] = cookie_file_path
+            _INFO_CACHE[cache_key] = (time.time(), _safe_copy(info))
+            while len(_INFO_CACHE) > _INFO_CACHE_MAX:
+                _INFO_CACHE.popitem(last=False)
             return info
         except DownloadError as e:
             err_text = str(e)

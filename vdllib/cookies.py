@@ -3,6 +3,7 @@
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 444-688)
 
 import http.cookiejar
+import re
 import traceback
 from pathlib import Path
 
@@ -18,6 +19,11 @@ def _is_appbound_error(msg: str) -> bool:
             or 'mac check failed' in msg
             or 'app-bound' in msg
             or 'appbound' in msg)
+
+
+def _strip_ansi(text: str) -> str:
+    """Убирает ANSI-управляющие последовательности (цветовые коды сообщений yt-dlp)."""
+    return re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text or '')
 
 
 def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) -> bool:
@@ -46,15 +52,22 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) 
             "skip_download": True,
             "cookiefile": cookie_path,
         }
-        # extract_flat только для YouTube-плейлистов!
-        if platform == "youtube":
-            opts["extract_flat"] = True
+        # process=False: проверяем только успешность извлечения с куками.
+        # Полная обработка запускает выбор форматов, и залогиненная сессия
+        # без PO-токена (YouTube отдаёт пустой список форматов) давала ложное
+        # "Requested format is not available" - так «отклонялись» рабочие куки.
         with yt_dlp.YoutubeDL(add_js_runtime(opts)) as ydl:
-            ydl.extract_info(test_url, download=False)
+            info = ydl.extract_info(test_url, download=False, process=False)
+        if isinstance(info, dict) and 'entries' not in info and not info.get('formats'):
+            print(Fore.YELLOW +
+                  "    Примечание: куки приняты, но yt-dlp не получил список форматов "
+                  "(YouTube не всегда отдаёт потоки залогиненной сессии без PO-токена; "
+                  "при скачивании yt-dlp попробует другие клиенты)." + Style.RESET_ALL)
+            log_debug("cookie_file_is_valid: извлечение с куками прошло, но список форматов пуст.")
         return True
     except DownloadError as e:
         # Показываем реальную причину отказа - без неё «не прошёл проверку» неинформативно
-        reason = str(e).strip()
+        reason = _strip_ansi(str(e).strip())
         if len(reason) > 300:
             reason = reason[:300] + '…'
         print(Fore.YELLOW + f"    Куки отклонены, причина: {reason}" + Style.RESET_ALL)
