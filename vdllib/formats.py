@@ -14,6 +14,61 @@ def _is_duplicate_id(fmt_id):
     поэтому в меню и в дефолте такие форматы идут после обычных."""
     return bool(re.match(r'^\d+-\d+$', str(fmt_id)))
 
+
+def _itag_base(fmt_id):
+    """Базовый itag без клиентского суффикса: '140-2' → '140', '140-drc' → '140'."""
+    m = re.match(r'^(\d+)', str(fmt_id))
+    return m.group(1) if m else str(fmt_id)
+
+
+def _codec_family(vcodec):
+    """Префикс для фильтра селектора vcodec^=…: 'avc1.640028' → 'avc1',
+    'vp09.00.40.08'/'vp9' → 'vp', 'av01.0.08M.08' → 'av01'; None — фильтра нет."""
+    vc = (vcodec or "").lower()
+    if vc.startswith("avc1"):
+        return "avc1"
+    if vc.startswith("h264"):
+        return "h264"
+    if vc.startswith(("hev1", "hvc1", "h265")):
+        return "hev1"
+    if vc.startswith("vp9") or vc.startswith("vp09"):
+        return "vp"          # 'vp09…' не начинается с 'vp9', берём общий префикс
+    if vc.startswith("av01") or vc.startswith("av1"):
+        return "av01"
+    return None
+
+
+def _same_base_variants(all_formats, chosen):
+    """Форматы того же базового itag и того же типа (аудио/видео), что выбранный:
+    у аудио дополнительно совпадает язык дорожки (переводы и аудиоописания
+    исключаются), у видео язык не совпадает по определению. Сам выбранный
+    формат не включается; сортировка: тот же контейнер → без drc → по abr."""
+    base = _itag_base(chosen.get("format_id"))
+    chosen_id = str(chosen.get("format_id"))
+    lang = chosen.get("language") or None
+    is_audio = chosen.get("vcodec") == "none"
+    chosen_ext = str(chosen.get("ext") or "").lower()
+    out = []
+    for f in all_formats:
+        fid = str(f.get("format_id") or "")
+        if not fid or fid == chosen_id or _itag_base(fid) != base:
+            continue
+        if is_audio:
+            if f.get("vcodec") != "none" or f.get("acodec") == "none":
+                continue
+            if (f.get("language") or None) != lang:
+                continue
+        else:
+            if f.get("vcodec") in (None, "none"):
+                continue
+        out.append(f)
+    out.sort(key=lambda f: (
+        str(f.get("ext") or "").lower() != chosen_ext,
+        "-drc" in str(f.get("format_id") or ""),
+        -(f.get("abr") or 0),
+    ))
+    return out
+
 # --- Классификация аудиодорожек: оригинал vs перевод (автодубляж YouTube) ---
 # yt-dlp помечает дорожки YouTube полями:
 #   language             - код языка дорожки (например 'ru', 'en-US')
@@ -125,6 +180,14 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
         '-drc' in f.get("format_id", ""),
         _is_duplicate_id(f.get("format_id"))
     ))
+    # --- Логируем и аудиоформаты: раньше в debug.log попадали только видео,
+    # и при сдвиге itag между меню и скачиванием было нечего сравнивать ---
+    log_debug("Список аудиоформатов после сортировки:")
+    for idx, f in enumerate(audio_formats):
+        log_debug(f"{idx}: id={f.get('format_id')} ext={f.get('ext')} "
+                  f"abr={f.get('abr')} acodec={f.get('acodec')} "
+                  f"language={f.get('language')} "
+                  f"метка={_track_label(f, kinds.get(f.get('format_id'))) or '—'}")
 
     # --------------------------------------------------------
     # 1. Потоки-манифесты (DASH / HLS / Smooth Streaming …)
@@ -348,3 +411,113 @@ def find_best_audio(formats, ref_ext):
     if candidates:
         return pick_best(candidates)
     return pick_best(audio_pool)
+
+
+def build_fallback_chain(video_fmt, audio_fmt=None, all_formats=None):
+    """
+    Строит строку --format с запасными вариантами для выбранной пары
+    (или одного) форматов из словарей info['formats'] меню.
+
+    Зачем: при скачивании yt-dlp извлекает информацию ЗАНОВО, и состав
+    format_id меняется. Дубликаты itag («140-2», «140-drc»…) зависят от
+    клиентов, ответивших на конкретный запрос: в меню аудио может не быть
+    обычного «140» вовсе, а при скачивании не быть «140-2» — цепочка
+    «140-2/140» не покрывает такой сдвиг (журнал 2026-12-21 22:27: видео 1
+    «135+140-2/135+140» и видео 3 «137+140-2/137+140» упали с «Requested
+    format is not available», видео 2 с обычным «140» скачался).
+
+    Цепочка для пары видео+аудио (первая сработавшая альтернатива побеждает):
+      1. точная пара «V+A»;
+      2. «V+» варианты того же itag и того же языка (без переводов, ≤4);
+      3. «V+» обычный базовый itag, если его нет в меню (для оригинала);
+      4. «V+» универсальные селекторы аудио с фильтрами контейнера и языка:
+         ba[ext=…][language^=…] → ba[language^=…] → ba[ext=…] → ba;
+      5. запасные видео-селекторы с той же аудио-логикой:
+         bv[height<=H][vcodec^=семейство] → bv[height<=H];
+      6. сеть-спасатель: b[height<=H] → b.
+    Порядок фильтров аудио: язык важнее контейнера после комбинированного
+    фильтра — лучше правильная дорожка в другом контейнере, чем перевод.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    all_formats = list(all_formats or [])
+    combos = []
+
+    def add(x):
+        if x and x not in combos:
+            combos.append(x)
+
+    v_id = str(video_fmt.get("format_id"))
+    height = video_fmt.get("height")
+    fam = _codec_family(video_fmt.get("vcodec"))
+    h_filter = f"[height<={int(height)}]" if height else ""
+    fam_filter = f"[vcodec^={fam}]" if fam else ""
+
+    audio_alts, generic_audio = [], []
+    if audio_fmt is not None:
+        a_id = str(audio_fmt.get("format_id"))
+        a_ext = str(audio_fmt.get("ext") or "").lower()
+        a_lang = audio_fmt.get("language")
+        audio_alts.append(a_id)
+        # 1-2: варианты того же itag и языка (переводы не подмешиваются)
+        for f in _same_base_variants(all_formats, audio_fmt)[:4]:
+            fid = str(f.get("format_id"))
+            if fid not in audio_alts:
+                audio_alts.append(fid)
+        # 3: обычный базовый itag — только если его нет в меню и выбран не
+        # перевод/аудиоописание (язык обычного itag при повторном извлечении
+        # неизвестен, для перевода рискованно)
+        base = _itag_base(a_id)
+        if base != a_id:
+            base_known = any(str(f.get("format_id")) == base for f in all_formats)
+            audio_pool = [f for f in all_formats
+                          if f.get("vcodec") == "none" and f.get("acodec") != "none"]
+            kind = classify_audio_tracks(audio_pool).get(a_id) if audio_pool else None
+            if not base_known and kind in (None, "orig"):
+                audio_alts.append(base)
+        # 4: универсальные селекторы с фильтрами контейнера/языка
+        if a_ext and a_lang:
+            generic_audio.append(f"ba[ext={a_ext}][language^={a_lang}]")
+        if a_lang:
+            generic_audio.append(f"ba[language^={a_lang}]")
+        if a_ext:
+            generic_audio.append(f"ba[ext={a_ext}]")
+        generic_audio.append("ba")
+
+    if audio_fmt is not None:
+        # 1-4: точное видео × все аудио-альтернативы
+        for a in audio_alts:
+            add(f"{v_id}+{a}")
+        for g in generic_audio:
+            add(f"{v_id}+{g}")
+        # 5: видео тоже может сменить id — повторяем логику с bv-селекторами
+        if h_filter:
+            video_nets = [f"bv{h_filter}{fam_filter}"] if fam_filter else []
+            video_nets.append(f"bv{h_filter}")
+            for vnet in video_nets:
+                add(f"{vnet}+{audio_alts[0]}")
+                for g in generic_audio[:1] + ["ba"]:
+                    add(f"{vnet}+{g}")
+        # 6: сеть-спасатель
+        add(f"b{h_filter}" if h_filter else "b")
+        add("b")
+    else:
+        # одиночный поток: точный id → варианты того же itag → обычный itag → bv/b-сети
+        video_alts = [v_id]
+        for f in _same_base_variants(all_formats, video_fmt):
+            fid = str(f.get("format_id"))
+            if fid not in video_alts:
+                video_alts.append(fid)
+        base = _itag_base(v_id)
+        if base != v_id and base not in video_alts \
+                and not any(str(f.get("format_id")) == base for f in all_formats):
+            video_alts.append(base)
+        for v in video_alts:
+            add(v)
+        if h_filter:
+            if fam_filter:
+                add(f"bv{h_filter}{fam_filter}")
+            add(f"bv{h_filter}")
+        add(f"b{h_filter}" if h_filter else "b")
+        add("b")
+
+    return "/".join(combos)

@@ -14,6 +14,7 @@ from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, 
 from .cookies import get_cookies_for_platform
 from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, yt_dlp
 from .ffmpeg_utils import detect_ffmpeg_path, ffmpeg_exec
+from .formats import build_fallback_chain, find_by_format_id
 from .fs_utils import parse_selection
 from .logger import log_debug
 from .muxing import set_comment_tag
@@ -250,20 +251,29 @@ def phook(d, last_file_ref, subtitle_options=None, output_name=None, output_path
                         print(Fore.RED + f"Ошибка нормализации субтитров {fname}: {e}" + Style.RESET_ALL)
                         log_debug(f"Ошибка нормализации субтитров {fname}: {e}")
 
-def build_format_string(video_id, audio_id=None):
+def build_format_string(video_id, audio_id=None, video_fmt=None, audio_fmt=None, all_formats=None):
     """
     Строит строку --format для yt-dlp с запасными вариантами.
 
     yt-dlp помечает дубликаты itag (один и тот же id от разных клиентов
-    YouTube) суффиксом «-2» (например 140-2 рядом с 140). Наличие дубликата
-    зависит от того, какие клиенты ответили на конкретный запрос: при
-    скачивании yt-dlp извлекает информацию заново, и помеченного формата
-    может уже не быть — без запасного варианта это даёт «Requested format
-    is not available» (журнал 2026-12-21 21:53: видео 1 и 3 упали на
-    «140-2», видео 2 с обычным «140» скачался). Поэтому к каждой паре с
-    суффиксом добавляется вариант с базовым itag: «135+140-2/135+140».
+    YouTube) суффиксами «-2», «-drc» и т.п. Состав суффиксов меняется между
+    извлечениями: при скачивании yt-dlp извлекает информацию заново, и в меню
+    аудио может не быть обычного «140» вовсе, а при скачивании не оказаться
+    «140-2» — тогда цепочка «135+140-2/135+140» не срабатывает целиком
+    (журнал 2026-12-21 22:27: видео 1 и 3 упали с «Requested format is not
+    available», видео 2 с обычным «140» скачался).
+
+    Со словарями форматов (video_fmt/audio_fmt/all_formats — из info меню,
+    которое download_video берёт из кэша) строится полная цепочка: точная
+    пара → варианты того же itag и языка → обычный itag → универсальные
+    селекторы yt-dlp (ba[ext=…][language^=…], bv[height<=…]) → b-сеть
+    (см. formats.build_fallback_chain). Без словарей — прежнее поведение:
+    «точный id → обычный базовый itag».
     Поддержка: Windows, MacOS, Linux.
     """
+    if video_fmt is not None and (audio_id is None or audio_fmt is not None):
+        return build_fallback_chain(video_fmt, audio_fmt=audio_fmt, all_formats=all_formats or [])
+
     def variants(fid):
         fid = str(fid)
         m = re.match(r'^(\d+)-\d+$', fid)
@@ -313,16 +323,29 @@ def download_video(
         return download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path)
     
     # ---------------- 1. Формируем строку для --format -----------------
+    # info здесь — из кэша get_video_info, т.е. тот же список форматов, что
+    # показан в меню: по нему и строим запасные варианты (при скачивании
+    # yt-dlp извлекает заново, и состав itag меняется)
+    menu_formats = info.get('formats') or []
+    menu_video_fmt = find_by_format_id(menu_formats, str(video_id), is_video=True) \
+        if video_id else None
+    menu_audio_fmt = find_by_format_id(menu_formats, str(audio_id), is_video=False) \
+        if audio_id else None
+
     manifest_mode = False
     if isinstance(video_id, str) and '+' in video_id:          # bestvideo+bestaudio
         format_string = video_id
         manifest_mode = True
         log_debug(f"Используем составной формат: {format_string}")
-    elif audio_id:                                             # отдельное аудио
-        format_string = build_format_string(video_id, audio_id)
+    elif audio_id:                                             # видео + аудио
+        format_string = build_format_string(
+            video_id, audio_id,
+            video_fmt=menu_video_fmt, audio_fmt=menu_audio_fmt,
+            all_formats=menu_formats)
         log_debug(f"Выбрано два потока: {format_string}")
     else:                                                      # только видео
-        format_string = build_format_string(video_id)
+        format_string = build_format_string(
+            video_id, video_fmt=menu_video_fmt, all_formats=menu_formats)
         log_debug(f"Выбран один поток: {format_string}")
 
     # ---------------- 2. Базовые опции yt-dlp --------------------------
