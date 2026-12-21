@@ -130,10 +130,12 @@ def main():
                     cookie_file_to_use = None
 
                 info = get_video_info(url, platform, cookie_file_to_use)
-                # Куки для скачивания - только те, что реально использовались
-                # при извлечении: публичные YouTube-видео качаются без кук,
-                # иначе PO-токен-гейт отдаёт лишь сторборды
-                cookie_file_to_use = info.get('__cookiefile__')
+                # Куки для скачивания: если извлечение реально использовало
+                # куки-файл - берем его; если прошло без кук, но файл был
+                # проверен - сохраняем его на случай бот-чека при скачивании
+                # (YouTube требует авторизацию и для самих скачиваний,
+                # журнал 2026-12-21 20:12: инфо без кук прошло, скачивание - нет)
+                cookie_file_to_use = info.get('__cookiefile__') or cookie_file_to_use
                 break  # если успешно, выходим из цикла
             except DownloadError as e:
                 err_text = str(e).lower()
@@ -236,7 +238,7 @@ def main():
             else:
                 selected_pl_indexes = parse_selection(sel_pl, len(playlists_entries))
                 selected_playlists = [pl for idx, pl in enumerate(playlists_entries, 1) if idx in selected_pl_indexes]
-            playlists_struct = collect_playlists(selected_playlists, platform, info_playlists.get('__cookiefile__'))
+            playlists_struct = collect_playlists(selected_playlists, platform, info_playlists.get('__cookiefile__') or cookie_file_to_use)
 
             # После выбора плейлистов спрашиваем про разделы
             answer = input(Fore.CYAN + "\nХотите также скачать видео из других разделов канала (Видео, Shorts и т.д.), которые не входят в плейлисты? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
@@ -310,18 +312,18 @@ def main():
                 else:
                     selected_pl_indexes = parse_selection(sel_pl, len(playlists_entries))
                     selected_playlists = [pl for idx, pl in enumerate(playlists_entries, 1) if idx in selected_pl_indexes]
-                playlists_struct = collect_playlists(selected_playlists, platform, info_playlists.get('__cookiefile__'))
+                playlists_struct = collect_playlists(selected_playlists, platform, info_playlists.get('__cookiefile__') or cookie_file_to_use)
 
         # Собираем задачи
         all_tasks = []
         output_path = select_output_folder(auto_mode=False)
         if section_playlists:
             all_tasks += collect_user_choices_for_playlists(
-                section_playlists, output_path, auto_mode, platform, args, info_channel.get('__cookiefile__'), selected_video_ids=selected_video_ids
+                section_playlists, output_path, auto_mode, platform, args, info_channel.get('__cookiefile__') or cookie_file_to_use, selected_video_ids=selected_video_ids
             )
         if playlists_struct:
             all_tasks += collect_user_choices_for_playlists(
-                playlists_struct, output_path, auto_mode, platform, args, info_playlists.get('__cookiefile__'), selected_video_ids=selected_video_ids
+                playlists_struct, output_path, auto_mode, platform, args, info_playlists.get('__cookiefile__') or cookie_file_to_use, selected_video_ids=selected_video_ids
             )
         if all_tasks:
             print(Fore.YELLOW + "\nВсе параметры выбраны. Начинается скачивание всех выбранных видео..." + Style.RESET_ALL)
@@ -332,7 +334,7 @@ def main():
         return
 
     info = safe_get_video_info(url, platform, cookie_file_to_use)
-    cookie_file_to_use = info.get('__cookiefile__')
+    cookie_file_to_use = info.get('__cookiefile__') or cookie_file_to_use
 
     # --- Обработка плейлиста ---
     if info.get('_type') == 'playlist' or 'entries' in info:
@@ -427,7 +429,7 @@ def main():
                 return
             print(Fore.YELLOW + f"\n=== Видео {first_idx} из плейлиста (выбор параметров) ===" + Style.RESET_ALL)
             entry_info = safe_get_video_info(entry_url, platform, cookie_file_to_use)
-            cookie_file_to_use = entry_info.get('__cookiefile__')
+            cookie_file_to_use = entry_info.get('__cookiefile__') or cookie_file_to_use
             chapters = entry_info.get("chapters")
             has_chapters = isinstance(chapters, list) and len(chapters) > 0
             # ВАЖНО: auto_mode=False для первого видео!
@@ -566,7 +568,7 @@ def main():
                 print(Fore.YELLOW + f"\n=== Видео {idx} из плейлиста (автоматический режим) ===" + Style.RESET_ALL)
                 try:
                     entry_info = safe_get_video_info(entry_url, platform, cookie_file_to_use)
-                    cookie_file_to_use = entry_info.get('__cookiefile__')
+                    cookie_file_to_use = entry_info.get('__cookiefile__') or cookie_file_to_use
                     chapters = entry_info.get("chapters")
                     has_chapters = isinstance(chapters, list) and len(chapters) > 0
                     video_fmt_auto = find_by_format_id(entry_info['formats'], video_id, is_video=True)
@@ -644,7 +646,7 @@ def main():
                 try:
                     try:
                         entry_info = safe_get_video_info(entry_url, platform, cookie_file_to_use)
-                        cookie_file_to_use = entry_info.get('__cookiefile__')
+                        cookie_file_to_use = entry_info.get('__cookiefile__') or cookie_file_to_use
                         chapters = entry_info.get("chapters")
                         has_chapters = isinstance(chapters, list) and len(chapters) > 0
                     except DownloadError as e:

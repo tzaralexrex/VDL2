@@ -59,6 +59,15 @@ def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None
     global _YT_NEEDS_COOKIES
     log_debug(f"get_video_info: Итоговая платформа: {platform}, URL: {url}")
 
+    if (platform == "youtube" and not cookie_file_path and not cookiesfrombrowser
+            and _YT_NEEDS_COOKIES and Path(COOKIES_YT).is_file()):
+        # В этом сеансе YouTube уже требовал авторизацию, а проверенный
+        # куки-файл есть: подключаем его сразу, чтобы не повторять заведомо
+        # неудачный запрос без куков (раньше флаг «сразу с куками» работал
+        # только если вызывающий сам передал файл).
+        cookie_file_path = COOKIES_YT
+        log_debug(f"get_video_info: сеанс уже требовал куки, подключаю {COOKIES_YT} автоматически")
+
     if platform == "youtube" and (cookie_file_path or cookiesfrombrowser):
         # Попытка без куков: публичные видео так и качаются. Если недавно для
         # этого URL куки уже понадобились (маркер в кэше) или в этом сеансе

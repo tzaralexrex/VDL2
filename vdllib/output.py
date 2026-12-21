@@ -64,49 +64,6 @@ def _default_terminal_folder():
     """
     return _read_last_dir() or Path(InitialDir)
 
-# Скрытый Tk-корень кэшируется на весь сеанс и переиспользуется: повторные
-# tk.Tk()/destroy() при каждом диалоге заново инициализировали Tcl, что при
-# нескольких диалогах подряд (плейлист из нескольких видео) нестабильно.
-_dialog_root = None
-
-def _get_dialog_root():
-    """
-    Возвращает скрытый Tk-корень для диалога выбора папки: создаёт при первом
-    вызове, далее переиспользует; при сбое пересоздаёт.
-    Поддержка: Windows (вызывается только из GUI-ветки select_output_folder).
-    """
-    global _dialog_root
-    if _dialog_root is not None:
-        try:
-            if _dialog_root.winfo_exists():
-                return _dialog_root
-        except Exception:
-            pass
-        _dialog_root = None
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        # toolwindow: не попадает в панель задач и Alt-Tab (окно 1x1 пиксель)
-        root.attributes('-toolwindow', True)
-    except Exception:
-        pass
-    _dialog_root = root
-    return root
-
-def _reset_dialog_root():
-    """
-    Уничтожает кэшированный Tk-корень: вызывается после сбоя диалога, чтобы
-    следующий диалог начался с чистым Tcl-интерпретатором.
-    Поддержка: Windows.
-    """
-    global _dialog_root
-    if _dialog_root is not None:
-        try:
-            _dialog_root.destroy()
-        except Exception:
-            pass
-        _dialog_root = None
-
 def _force_window_foreground(root, user32):
     """
     Делает окно-владелец диалога активным, чтобы нативный диалог открылся на
@@ -158,41 +115,58 @@ def select_output_folder(auto_mode=False):
     if state.USER_TERMINAL_MODE:
         return _select_output_folder_terminal()
     if system == "windows" and tk is not None and filedialog is not None:
-        try:
-            user32 = ctypes.windll.user32
-            log_debug("Диалог выбора папки: открываю (tkinter)")
-            # Запоминаем окно, активное перед диалогом, чтобы вернуть ему фокус
-            foreground_window = user32.GetForegroundWindow()
-            root = _get_dialog_root()
-            _force_window_foreground(root, user32)
-            folder = filedialog.askdirectory(parent=root,
-                                             title="Выберите папку",
-                                             initialdir=str(_default_terminal_folder()))
+        user32 = ctypes.windll.user32
+        # Запоминаем окно, активное перед диалогом, чтобы вернуть ему фокус
+        foreground_window = user32.GetForegroundWindow()
+        # Свежий tk.Tk() на каждый вызов (как в baseline-версии): кэширование
+        # корня на сеанс привело к «can't invoke "tk_chooseDirectory" command:
+        # application has been destroyed» на втором видео плейлиста (журнал
+        # 2026-12-21 20:12) — Tcl-интерпретатор умирал между вызовами. Плюс
+        # одна повторная попытка со свежим интерпретатором при любом сбое.
+        for attempt in (1, 2):
+            root = None
             try:
+                root = tk.Tk()
                 root.withdraw()
-            except Exception:
-                pass
-            if folder:
-                folder_path = Path(folder).resolve()
-                log_debug(f"Диалог выбора папки: выбрана папка {folder_path}")
-                # Запоминаем выбор и в GUI-режиме: подсказка -t и initialdir
-                # следующего диалога не отстанут от реального выбора (раньше
-                # last_dir.txt обновлялся только в терминальном режиме).
-                _write_last_dir(folder_path)
                 try:
-                    # Возвращаем фокус консоли, откуда запущен скрипт (best effort)
-                    if foreground_window:
-                        user32.SetForegroundWindow(foreground_window)
+                    # toolwindow: не попадает в панель задач и Alt-Tab (окно 1x1 пиксель)
+                    root.attributes('-toolwindow', True)
                 except Exception:
                     pass
-                return folder_path
-            log_debug("Диалог выбора папки: пользователь закрыл окно без выбора")
-            print(Fore.YELLOW + "Папка не выбрана. Попробуйте снова." + Style.RESET_ALL)
-        except Exception as e:
-            log_debug(f"Ошибка выбора папки через tkinter: {e}\n{traceback.format_exc()}")
-            # Tcl-интерпретатор мог быть повреждён — сбрасываем кэш корня
-            _reset_dialog_root()
-            print(Fore.YELLOW + f"Ошибка при открытии диалога выбора папки: {e}" + Style.RESET_ALL)
+                log_debug(f"Диалог выбора папки: открываю (tkinter, попытка {attempt})")
+                _force_window_foreground(root, user32)
+                folder = filedialog.askdirectory(parent=root,
+                                                 title="Выберите папку",
+                                                 initialdir=str(_default_terminal_folder()))
+                if folder:
+                    folder_path = Path(folder).resolve()
+                    log_debug(f"Диалог выбора папки: выбрана папка {folder_path}")
+                    # Запоминаем выбор и в GUI-режиме: подсказка -t и initialdir
+                    # следующего диалога не отстанут от реального выбора (раньше
+                    # last_dir.txt обновлялся только в терминальном режиме).
+                    _write_last_dir(folder_path)
+                    try:
+                        # Возвращаем фокус консоли, откуда запущен скрипт (best effort)
+                        if foreground_window:
+                            user32.SetForegroundWindow(foreground_window)
+                    except Exception:
+                        pass
+                    return folder_path
+                log_debug("Диалог выбора папки: пользователь закрыл окно без выбора")
+                print(Fore.YELLOW + "Папка не выбрана. Попробуйте снова." + Style.RESET_ALL)
+                break  # осознанная отмена — повтора не требуется
+            except Exception as e:
+                log_debug(f"Диалог выбора папки: попытка {attempt} не удалась: {e}\n{traceback.format_exc()}")
+                if attempt == 1:
+                    print(Fore.YELLOW + f"Диалог не открылся ({e}). Пробую ещё раз со свежим окном…" + Style.RESET_ALL)
+                else:
+                    print(Fore.YELLOW + f"Ошибка при открытии диалога выбора папки: {e}" + Style.RESET_ALL)
+            finally:
+                if root is not None:
+                    try:
+                        root.destroy()
+                    except Exception:
+                        pass
     # Fallback для не-Windows, отмены или если tkinter не работает
     return _select_output_folder_terminal()
 

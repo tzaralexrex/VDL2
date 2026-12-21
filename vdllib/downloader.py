@@ -273,6 +273,10 @@ def download_video(
 
     # --- Если выбран m3u8/HLS, используем ручное скачивание ---
     info = get_video_info(url, platform, cookie_file_path)
+    # Куки, реально понадобившиеся извлечению, используем и для скачивания:
+    # YouTube бот-чекает и сами скачивания без авторизации (журнал
+    # 2026-12-21 20:12: инфо прошло без кук, скачивание упало с «not a bot»)
+    cookie_file_path = info.get('__cookiefile__') or cookie_file_path
     hls_formats = [f for f in info.get('formats', []) if f.get('ext') == 'm3u8' and f.get('url')]
     if hls_formats:
         m3u8_url = hls_formats[-1]['url']
@@ -394,6 +398,18 @@ def download_video(
             ))
 
             log_debug(f"DownloadError: {err_text} (retriable={retriable})")
+
+            # --- Бот-чек при скачивании без кук: подключаем куки и повторяем ---
+            err_l = err_text.lower()
+            if ("sign in" in err_l or "not a bot" in err_l) \
+                    and 'cookiefile' not in ydl_opts and 'cookiesfrombrowser' not in ydl_opts:
+                cf = cookie_file_path or (
+                    COOKIES_YT if platform == "youtube" and Path(COOKIES_YT).is_file() else None)
+                if cf:
+                    ydl_opts['cookiefile'] = cf
+                    cookie_file_path = cf
+                    log_debug(f"Бот-чек при скачивании: подключаю cookiefile {cf} и повторяю")
+                    continue
 
             if is_subtitle_error and retriable_sub and attempt < MAX_RETRIES:
                 if "HTTP Error 429" in err_text or "Too Many Requests" in err_text:
