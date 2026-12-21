@@ -8,7 +8,7 @@ import traceback
 from collections import OrderedDict
 from pathlib import Path
 
-from .config import COOKIES_GOOGLE, COOKIES_VK, COOKIES_YT, MAX_RETRIES
+from .config import COOKIES_GOOGLE, COOKIES_VK, COOKIES_YT, MAX_RETRIES, YOUTUBE_LANG
 from .deps import DownloadError, Fore, Style, add_js_runtime, yt_dlp
 from .logger import log_debug
 
@@ -98,6 +98,15 @@ def _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser
     ydl_opts = {'quiet': True, 'skip_download': True}
     if platform == "youtube" and ("list=" in url or "/playlist" in url):
         ydl_opts['extract_flat'] = True
+    if platform == "youtube":
+        # Язык метаданных YouTube = язык интерфейса приложения (config.YOUTUBE_LANG).
+        # Browse-ответ плейлиста отдаёт названия в языке запроса: по умолчанию
+        # yt-dlp шлёт hl=en, и русские видео получали в меню и файле-списке
+        # англо-автопереведённые и обрезанные названия (журнал 2026-12-21 22:28),
+        # тогда как полное извлечение видео всегда даёт оригинальное название
+        # из playerResponse. Понижения качества/бот-чеков это не касается.
+        ydl_opts['extractor_args'] = {'youtube': {'lang': [YOUTUBE_LANG]}}
+        log_debug(f"get_video_info: язык метаданных YouTube: {YOUTUBE_LANG}")
     if cookie_file_path:
         ydl_opts['cookiefile'] = cookie_file_path
         log_debug(f"get_video_info: Используем cookiefile: {cookie_file_path}")
@@ -134,6 +143,14 @@ def _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser
             return info
         except DownloadError as e:
             err_text = str(e)
+            # Страховка: будущий yt-dlp может убрать код языка из поддерживаемых
+            # (extractor-arg youtube:lang) — тогда повторяем без языка метаданных
+            if ('unsupported language code' in err_text.lower()
+                    and 'extractor_args' in ydl_opts):
+                ydl_opts.pop('extractor_args', None)
+                log_debug(f"get_video_info: yt-dlp отклонил язык метаданных "
+                          f"{YOUTUBE_LANG}, повторяем без него: {err_text[:120]}")
+                continue
             retriable = any(key in err_text for key in (
                 "Got error:", "read,", "Read timed out", "retry", "HTTP Error 5", "HTTP Error 429", "Too Many Requests"
             ))
