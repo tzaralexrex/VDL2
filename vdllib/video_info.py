@@ -3,6 +3,7 @@
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 690-828)
 
 import copy
+import re
 import time
 import traceback
 from collections import OrderedDict
@@ -48,6 +49,65 @@ def _is_botcheck_error(err_text):
     return ("confirm you're not a bot" in t
             or "sign in to confirm" in t
             or "use --cookies" in t)
+
+
+# Безопасные расширения субтитров: именно ext записи попадает в имя файла
+# <имя>.<язык>.<ext> и yt-dlp отклоняет «необычные» расширения
+# (_UnsafeExtensionError: unsafe file extension → DownloadError).
+_SAFE_SUB_EXTS = {'srt', 'vtt', 'ttml', 'dfxp', 'srv1', 'srv2', 'srv3',
+                  'json3', 'ssa', 'ass', 'scc', 'lrc', 'sbv', 'sami', 'vttc'}
+_SUB_EXT_RE = re.compile(r'^[a-z0-9]{1,5}$')
+
+# Известный пример мусорного ext (журнал 2026-12-21 23:03): экстрактор vk.py
+# yt-dlp строит ext из НАЗВАНИЯ дорожки: `'ext': sub.get('title', '.srt')
+# .split('.')[-1]`, а VK кладёт в title человекочитаемое имя («Ru AUTO» —
+# русские автогенерированные). У строки без точек split('.')[-1] возвращает
+# её целиком → ext='Ru AUTO' → при записи субтитров yt-dlp падает.
+_URL_EXT_RE = re.compile(r'\.([a-z0-9]{1,5})(?:[?#]|$)')
+
+
+def _sanitize_subtitles(info):
+    """Чинит небезопасные 'ext' у записей субтитров прямо после извлечения.
+
+    yt-dlp при скачивании СУБ-ТИТРОВ (не видео) пишет файл по ext записи из
+    requested_subtitles, который строится из ЗАНОВО извлечённого info —
+    чистить надо источник (info), а не только наш subtitlesformat. ext
+    восстанавливаем по расширению в URL; если URL не содержит узнаваемого —
+    'vtt' (VK и большинство CDN отдают WebVTT). Записи без url и без data
+    бесполезны и удаляются. Поддержка: Windows, MacOS, Linux.
+    """
+    for key in ('subtitles', 'automatic_captions'):
+        tracks = info.get(key)
+        if not isinstance(tracks, dict):
+            continue
+        for lang in list(tracks.keys()):
+            entries = tracks.get(lang)
+            if not isinstance(entries, list):
+                continue
+            cleaned = []
+            for e in entries:
+                if not isinstance(e, dict):
+                    continue
+                if not (e.get('url') or 'data' in e):
+                    log_debug(f"Субтитры {key}/{lang}: запись без url/data удалена: {e}")
+                    continue
+                ext = str(e.get('ext') or '').strip().lower()
+                if not ext or not _SUB_EXT_RE.fullmatch(ext) or ext not in _SAFE_SUB_EXTS:
+                    url = str(e.get('url') or '')
+                    m = _URL_EXT_RE.search(url.lower())
+                    url_ext = m.group(1) if m else None
+                    fixed = url_ext if (url_ext in _SAFE_SUB_EXTS) else 'vtt'
+                    log_debug(f"Субтитры {key}/{lang}: небезопасный ext='{e.get('ext')}' "
+                              f"→ '{fixed}' (экстрактор положил название дорожки в ext)")
+                    ext = fixed
+                    e['ext'] = fixed
+                else:
+                    e['ext'] = ext
+                cleaned.append(e)
+            if cleaned:
+                tracks[lang] = cleaned
+            else:
+                tracks.pop(lang, None)
 
 
 # Флаг сеанса: на YouTube без куков уже поймали бот-чек / требование авторизации.
@@ -168,6 +228,7 @@ def _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser
             extractor = info.get('extractor', 'unknown')
             info_type = info.get('_type', 'video')
             log_debug(f"get_video_info: extractor={extractor}, _type={info_type}, title={info.get('title', 'N/A')}, id={info.get('id', 'N/A')}")
+            _sanitize_subtitles(info)
             if cookie_file_path:
                 info['__cookiefile__'] = cookie_file_path
             _INFO_CACHE[cache_key] = (time.time(), _safe_copy(info))

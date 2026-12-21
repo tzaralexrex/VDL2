@@ -9,6 +9,7 @@ import traceback
 from pathlib import Path
 
 from .config import MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
+from .cookies import CookieAuthFatalError
 from .deps import DownloadError, Fore, Style
 from .downloader import download_video, fallback_download
 from . import state
@@ -621,11 +622,20 @@ def download_tasks(tasks):
             safe_title = re.sub(r'[<>:"/\\|?*!]', '', default_title)
             output_name = get_unique_filename(safe_title, task["folder"], task["output_format"])
 
-        downloaded_file = download_video(
-            entry_url, video_id_final, audio_id_final, task["folder"], output_name, task["output_format"],
-            task["platform"], task["cookie_file_to_use"], subtitle_options=task["subtitle_options"],
-            comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
-        )
+        try:
+            downloaded_file = download_video(
+                entry_url, video_id_final, audio_id_final, task["folder"], output_name, task["output_format"],
+                task["platform"], task["cookie_file_to_use"], subtitle_options=task["subtitle_options"],
+                comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
+            )
+        except DownloadError as e:
+            # Fatal-ошибка авторизации — гейт сеанса/IP: продолжаем вверх
+            # (выше есть общий обработчик с подсказкой про куки).
+            if isinstance(e, CookieAuthFatalError):
+                raise
+            log_debug(f"download_video упал (плейлист): {e}")
+            print(Fore.RED + f"Ошибка загрузки видео: {str(e)[:300]}" + Style.RESET_ALL)
+            downloaded_file = None
         if downloaded_file:
             print(Fore.GREEN + f"Видео успешно скачано: {downloaded_file}" + Style.RESET_ALL)
             # --- Переименование автоматических субтитров с .auto ---

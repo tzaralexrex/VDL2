@@ -535,11 +535,20 @@ def main():
                 chapter_filename = Path(output_path) / f"{output_name}.ffmeta"
                 save_chapters_to_file(chapters, str(chapter_filename))
             log_debug(f"subtitle_options переданы: {subtitle_download_options}")
-            downloaded_file = download_video(
-                entry_url, video_id, audio_id, output_path, output_name, output_format,
-                platform, cookie_file_to_use, subtitle_options=subtitle_download_options,
-                comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
-            )
+            try:
+                downloaded_file = download_video(
+                    entry_url, video_id, audio_id, output_path, output_name, output_format,
+                    platform, cookie_file_to_use, subtitle_options=subtitle_download_options,
+                    comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
+                )
+            except DownloadError as e:
+                # Fatal-ошибка авторизации — гейт сеанса/IP: дальше всех
+                # соседних видео ждёт то же, не глотаем (как в плейлистах).
+                if isinstance(e, CookieAuthFatalError):
+                    raise
+                log_debug(f"download_video упал (одиночное видео): {e}")
+                print(Fore.RED + f"Ошибка при скачивании видео {first_idx}: {str(e)[:300]}" + Style.RESET_ALL)
+                downloaded_file = None
             if downloaded_file:
                 print(Fore.GREEN + f"Видео {first_idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
             else:
@@ -936,14 +945,24 @@ def main():
             chapter_filename = Path(output_path) / f"{output_name}.ffmeta"
             save_chapters_to_file(chapters, str(chapter_filename))
         # Запуск загрузки видео
-        downloaded_file = download_video(
-            url, video_id, audio_id,
-            output_path, output_name,
-            output_format, platform,
-            cookie_file_to_use,
-            subtitle_download_options,
-            comment_url=url if state.USER_SAVE_SOURCE_URL else None
-        )
+        try:
+            downloaded_file = download_video(
+                url, video_id, audio_id,
+                output_path, output_name,
+                output_format, platform,
+                cookie_file_to_use,
+                subtitle_download_options,
+                comment_url=url if state.USER_SAVE_SOURCE_URL else None
+            )
+        except DownloadError as e:
+            # Любая фатальная ошибка yt-dlp (например «unsafe file extension»
+            # у субтитров, репорт 2026-12-21 23:03) не должна убивать всё
+            # приложение — сообщаем и продолжаем как при обычном отказе.
+            if isinstance(e, CookieAuthFatalError):
+                raise
+            log_debug(f"download_video упал (одиночное видео): {e}")
+            print(Fore.RED + f"Ошибка загрузки видео: {str(e)[:300]}" + Style.RESET_ALL)
+            downloaded_file = None
         if downloaded_file:
             print(Fore.GREEN + f"\nВидео успешно скачано: {downloaded_file}" + Style.RESET_ALL)
             # --- Переименование автоматических субтитров с .auto ---

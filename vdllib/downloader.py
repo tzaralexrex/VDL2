@@ -289,6 +289,68 @@ def build_format_string(video_id, audio_id=None, video_fmt=None, audio_fmt=None,
                 combos.append(combo)
     return '/'.join(combos)
 
+def _download_subtitles_manually(info, subtitle_options, output_path, output_name):
+    """
+    Скачивает субтитры напрямую из info['subtitles']/['automatic_captions'].
+    Обход падения yt-dlp «unsafe file extension» при записи субтитров:
+    экстракторы вроде vk.py кладут в ext записи НАЗВАНИЕ дорожки («Ru AUTO»,
+    журнал 2026-12-21 23:03), а при скачивании yt-dlp извлекает info заново,
+    так что мусорный ext возвращается даже после санитайза менюшного info.
+    Повторяет логику process_subtitles yt-dlp: вложенные субтитры приоритетнее
+    автоматических, запрошенный формат приоритетнее последней записи ('best').
+    Возвращает список путей записанных файлов. Поддержка: Windows, MacOS, Linux.
+    """
+    if not info or not subtitle_options:
+        return []
+    available = {}
+    if subtitle_options.get('writesubtitles') and isinstance(info.get('subtitles'), dict):
+        available.update(info['subtitles'])
+    if subtitle_options.get('writeautomaticsub') \
+            and isinstance(info.get('automatic_captions'), dict):
+        for lang, entries in info['automatic_captions'].items():
+            available.setdefault(lang, entries)
+    want_ext = str(subtitle_options.get('subtitlesformat') or '').strip().lower()
+    auto_langs = subtitle_options.get('automatic_subtitles_langs') or []
+    normalize_auto = subtitle_options.get('normalize_auto_subs', False)
+    keep_bak = subtitle_options.get('keep_original_auto_subs', False)
+    written = []
+    for lang in subtitle_options.get('subtitleslangs') or []:
+        entries = [e for e in (available.get(lang) or [])
+                   if isinstance(e, dict) and e.get('url')]
+        if not entries:
+            log_debug(f"Субтитры '{lang}': в info нет записей с url — пропускаем")
+            continue
+        pick = None
+        if want_ext:
+            pick = next((e for e in entries
+                         if str(e.get('ext') or '').lower() == want_ext), None)
+        if pick is None:
+            pick = entries[-1]          # как 'best' у yt-dlp
+        ext = str(pick.get('ext') or 'vtt')
+        dest = Path(output_path) / f"{output_name}.{lang}.{ext}"
+        try:
+            resp = requests.get(pick['url'], timeout=30, headers={
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                              'AppleWebKit/537.36 (KHTML, like Gecko) '
+                              'Chrome/126.0 Safari/537.36'})
+            resp.raise_for_status()
+            data = resp.content
+            if not data:
+                log_debug(f"Субтитры '{lang}': пустой ответ — пропускаем")
+                continue
+            dest.write_bytes(data)
+            written.append(str(dest))
+            log_debug(f"Субтитры '{lang}' скачаны вручную: {dest} ({len(data)} байт)")
+            if lang in auto_langs and normalize_auto and ext == 'srt':
+                # та же пост-обработка, что в phook для yt-dlp-скачанных
+                # автоматических субтитров
+                normalize_srt_file(str(dest), overwrite=True, backup=keep_bak)
+        except Exception as e:
+            log_debug(f"Субтитры '{lang}': не удалось скачать вручную "
+                      f"{pick.get('url')}: {e}")
+    return written
+
+
 def download_video(
         url, video_id, audio_id,
         output_path, output_name,
@@ -415,6 +477,7 @@ def download_video(
     ydl_opts['progress_hooks'] = [lambda d: phook(d, last_file, subtitle_options, output_name, output_path)]
  
     # ---------------- 4. Загрузка с повторами --------------------------
+    subs_fallback_done = False   # субтитры уже сняты с yt-dlp и скачаны вручную
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             log_debug(f"Запуск yt-dlp, попытка {attempt}/{MAX_RETRIES}: {ydl_opts}")
@@ -462,6 +525,35 @@ def download_video(
                     cookie_file_path = cf
                     log_debug(f"Бот-чек при скачивании: подключаю cookiefile {cf} и повторяю")
                     continue
+
+            # --- Субтитры: «unsafe file extension» / «unusual and will be
+            # skipped» — yt-dlp отказывается писать файл субтитров, потому что
+            # экстрактор положил название дорожки в ext записи (vk.py yt-dlp:
+            # «Ru AUTO», журнал 2026-12-21 23:03). При скачивании yt-dlp
+            # извлекает заново, поэтому мусорный ext возвращается каждый раз,
+            # и наш subtitlesformat не спасает. Снимаем субтитры с yt-dlp,
+            # скачиваем их сами из очищенного info и повторяем загрузку
+            # (видео качается без участия субтитров).
+            if ("unsafe file extension" in err_l
+                    or "unusual and will be skipped" in err_l) \
+                    and subtitle_options and not subs_fallback_done:
+                subs_fallback_done = True
+                print(Fore.YELLOW + "yt-dlp отказался писать субтитры с нестандартным "
+                                    "расширением — скачиваю субтитры напрямую…" + Style.RESET_ALL)
+                try:
+                    written = _download_subtitles_manually(
+                        info, subtitle_options, output_path, output_name)
+                except Exception as sub_err:
+                    written = []
+                    log_debug(f"Ручное скачивание субтитров упало: {sub_err}")
+                if written:
+                    ydl_opts['writesubtitles'] = False
+                    ydl_opts['writeautomaticsub'] = False
+                    ydl_opts.pop('subtitleslangs', None)
+                    ydl_opts.pop('subtitlesformat', None)
+                    log_debug("Субтитры скачаны вручную, yt-dlp повторяет загрузку без субтитров")
+                    continue
+                log_debug("Субтитры вручную не скачались — повторяем попытку без изменений")
 
             if is_subtitle_error and retriable_sub and attempt < MAX_RETRIES:
                 if "HTTP Error 429" in err_text or "Too Many Requests" in err_text:

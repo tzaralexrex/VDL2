@@ -25,6 +25,12 @@ SRT_BLOCK_RE = re.compile(
     re.DOTALL
 )
 
+# Безопасное расширение субтитров: ext попадает в имя файла
+# <имя>.<язык>.<ext> и yt-dlp отклоняет «необычные» расширения
+# (_UnsafeExtensionError: unsafe file extension, репорт 2026-12-21 23:03 —
+# vk.py yt-dlp кладёт в ext название дорожки «Ru AUTO»).
+SAFE_SUB_EXT_RE = re.compile(r'^[a-z0-9]{1,5}$')
+
 def ask_and_select_subtitles(info, auto_mode=False):
     """ 
     Обрабатывает наличие вложенных и автоматических субтитров, формирует выбор пользователя
@@ -54,7 +60,9 @@ def ask_and_select_subtitles(info, auto_mode=False):
         print(Fore.MAGENTA + "\nК видео найдены вложенные субтитры:" + Style.RESET_ALL)
         numbered = []
         for idx, lang in enumerate(sorted(embedded_langs), start=1):
-            formats = sorted({e['ext'] for e in subtitles_info[lang]})
+            formats = sorted({e['ext'] for e in subtitles_info[lang]
+                              if isinstance(e, dict) and e.get('ext')
+                              and SAFE_SUB_EXT_RE.fullmatch(str(e['ext']))})
             print(f"{idx}. {lang} — Доступные форматы: {', '.join(formats)}")
             numbered.append(lang)
 
@@ -149,13 +157,20 @@ def ask_and_select_subtitles(info, auto_mode=False):
     print(Fore.GREEN + f"Выбранные языки субтитров: {', '.join(selected_langs)}" + Style.RESET_ALL)
     log_debug(f"Выбранные субтитры: {selected_langs}, автоматические: {sorted(download_automatics)}")
 
-    # Собираем все доступные форматы для выбранных языков
+    # Собираем все доступные форматы для выбранных языков. Оставляем только
+    # безопасные расширения: ext попадает в имя файла <имя>.<язык>.<ext>, и
+    # yt-dlp отказывается писать «необычные» (_UnsafeExtensionError). Известный
+    # случай — vk.py yt-dlp кладёт в ext название дорожки («Ru AUTO», журнал
+    # 2026-12-21 23:03); get_video_info уже чистит info, здесь страховка на
+    # случай info из других источников.
+    _safe_ext_re = SAFE_SUB_EXT_RE
     available_formats = set()
     for lang in selected_langs:
-        if lang in subtitles_info:
-            available_formats.update(e['ext'] for e in subtitles_info[lang])
-        if lang in auto_info:
-            available_formats.update(e['ext'] for e in auto_info[lang])
+        entries = list(subtitles_info.get(lang) or []) + list(auto_info.get(lang) or [])
+        for src in entries:
+            ext = str(src.get('ext') or '').strip().lower() if isinstance(src, dict) else ''
+            if ext and _safe_ext_re.fullmatch(ext):
+                available_formats.add(ext)
     if not available_formats:
         available_formats = {'srt', 'vtt'}  # fallback
 
