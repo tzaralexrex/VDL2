@@ -14,3 +14,11 @@ __pycache__/
 
 # Папка скачивания по умолчанию
 Video/
+
+# файлы ffmpeg
+ffmpeg.exe
+ffplay.exe
+ffprobe.exe
+
+# последняя папка
+last_dir.txt
