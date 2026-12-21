@@ -250,6 +250,35 @@ def phook(d, last_file_ref, subtitle_options=None, output_name=None, output_path
                         print(Fore.RED + f"Ошибка нормализации субтитров {fname}: {e}" + Style.RESET_ALL)
                         log_debug(f"Ошибка нормализации субтитров {fname}: {e}")
 
+def build_format_string(video_id, audio_id=None):
+    """
+    Строит строку --format для yt-dlp с запасными вариантами.
+
+    yt-dlp помечает дубликаты itag (один и тот же id от разных клиентов
+    YouTube) суффиксом «-2» (например 140-2 рядом с 140). Наличие дубликата
+    зависит от того, какие клиенты ответили на конкретный запрос: при
+    скачивании yt-dlp извлекает информацию заново, и помеченного формата
+    может уже не быть — без запасного варианта это даёт «Requested format
+    is not available» (журнал 2026-12-21 21:53: видео 1 и 3 упали на
+    «140-2», видео 2 с обычным «140» скачался). Поэтому к каждой паре с
+    суффиксом добавляется вариант с базовым itag: «135+140-2/135+140».
+    Поддержка: Windows, MacOS, Linux.
+    """
+    def variants(fid):
+        fid = str(fid)
+        m = re.match(r'^(\d+)-\d+$', fid)
+        return [fid, m.group(1)] if m else [fid]
+
+    if audio_id is None:
+        return '/'.join(variants(video_id))
+    combos = []
+    for v in variants(video_id):
+        for a in variants(audio_id):
+            combo = f'{v}+{a}'
+            if combo not in combos:
+                combos.append(combo)
+    return '/'.join(combos)
+
 def download_video(
         url, video_id, audio_id,
         output_path, output_name,
@@ -290,10 +319,10 @@ def download_video(
         manifest_mode = True
         log_debug(f"Используем составной формат: {format_string}")
     elif audio_id:                                             # отдельное аудио
-        format_string = f'{video_id}+{audio_id}'
+        format_string = build_format_string(video_id, audio_id)
         log_debug(f"Выбрано два потока: {format_string}")
     else:                                                      # только видео
-        format_string = video_id
+        format_string = build_format_string(video_id)
         log_debug(f"Выбран один поток: {format_string}")
 
     # ---------------- 2. Базовые опции yt-dlp --------------------------

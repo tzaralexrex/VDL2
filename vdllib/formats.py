@@ -6,6 +6,14 @@
 from .deps import Fore, Style
 from .logger import log_debug
 
+import re
+
+def _is_duplicate_id(fmt_id):
+    """yt-dlp помечает дубликаты itag (одинаковый id от разных клиентов YouTube)
+    суффиксом «-2». Обычный id стабилен при повторном извлечении, дубликат — нет,
+    поэтому в меню и в дефолте такие форматы идут после обычных."""
+    return bool(re.match(r'^\d+-\d+$', str(fmt_id)))
+
 # --- Классификация аудиодорожек: оригинал vs перевод (автодубляж YouTube) ---
 # yt-dlp помечает дорожки YouTube полями:
 #   language             - код языка дорожки (например 'ru', 'en-US')
@@ -109,11 +117,13 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
         log_debug(f"mp4 не найден, default_video={default_video}")   
 
     kinds = classify_audio_tracks(audio_formats)
-    # Сначала оригинальные дорожки, потом переводы (внутри групп - по abr)
+    # Сначала оригинальные дорожки, потом переводы (внутри групп - по abr);
+    # дубликаты itag ("-2") - в самом конце, после обычных id с тем же abr
     audio_formats.sort(key=lambda f: (
         _AUDIO_KIND_RANK.get(kinds.get(f.get("format_id")), 1),
         f.get("abr") or 0,
-        '-drc' in f.get("format_id", "")
+        '-drc' in f.get("format_id", ""),
+        _is_duplicate_id(f.get("format_id"))
     ))
 
     # --------------------------------------------------------
@@ -219,11 +229,13 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
             if f.get("ext", "").lower() in allowed
         ]
         if compatible_audios:
-            # Сначала оригинал (если есть), потом без drc, затем по убыванию abr
+            # Сначала оригинал (если есть), потом без drc, затем по убыванию abr;
+            # дубликаты itag ("-2") — после обычных id с теми же характеристиками
             compatible_audios.sort(key=lambda x: (
                 _AUDIO_KIND_RANK.get(kinds.get(x[1].get("format_id")), 1),
                 '-drc' in x[1].get("format_id", ""),  # сначала без drc
-                -(x[1].get("abr") or 0)               # потом по убыванию abr
+                -(x[1].get("abr") or 0),              # потом по убыванию abr
+                _is_duplicate_id(x[1].get("format_id"))
             ))
             default_audio = compatible_audios[0][0]
         else:
