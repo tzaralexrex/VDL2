@@ -11,8 +11,9 @@ from pathlib import Path
 from .config import MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
 from .deps import DownloadError, Fore, Style
 from .downloader import download_video, fallback_download
+from . import state
 from .formats import choose_format, find_best_audio, find_best_video, find_by_format_id
-from .fs_utils import get_unique_filename, parse_selection, safe_join
+from .fs_utils import get_unique_filename, parse_selection
 from .logger import log_debug
 from .output import ask_output_format
 from .subtitles import ask_and_select_subtitles
@@ -135,7 +136,6 @@ def collect_playlists(entries, platform, cookie_file_to_use, level=0):
     """
     log_debug(f"collect_playlists: level={level}, entries_count={len(entries)}")
     playlists = []
-    videos = []
     playlist_entries = []
     video_entries = []
 
@@ -244,6 +244,8 @@ def process_playlists(playlists, output_path, auto_mode, platform, args, cookie_
 
                 video_id, audio_id, desired_ext, video_ext, audio_ext, video_codec, audio_codec = choose_format(entry_info['formats'], auto_mode=False, bestvideo=args.bestvideo, bestaudio=args.bestaudio)
                 subtitle_download_options = ask_and_select_subtitles(entry_info, auto_mode=False)
+                chapters = entry_info.get("chapters")
+                has_chapters = isinstance(chapters, list) and len(chapters) > 0
                 output_format = ask_output_format(
                     desired_ext,
                     auto_mode=False,
@@ -287,7 +289,8 @@ def process_playlists(playlists, output_path, auto_mode, platform, args, cookie_
                         output_name = get_unique_filename(safe_title, folder, output_format)
                         downloaded_file = download_video(
                             entry_url, video_id_auto, audio_id_auto, folder, output_name, output_format,
-                            platform, cookie_file_to_use, subtitle_options=subtitle_download_options
+                            platform, cookie_file_to_use, subtitle_options=subtitle_download_options,
+                            comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
                         )
                         if downloaded_file:
                             print(Fore.GREEN + f"Видео {idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
@@ -322,6 +325,8 @@ def process_playlists(playlists, output_path, auto_mode, platform, args, cookie_
                             continue
                         video_id, audio_id, desired_ext, video_ext, audio_ext, video_codec, audio_codec = choose_format(entry_info['formats'])
                         subtitle_download_options = ask_and_select_subtitles(entry_info)
+                        chapters = entry_info.get("chapters")
+                        has_chapters = isinstance(chapters, list) and len(chapters) > 0
                         output_format = ask_output_format(
                             desired_ext,
                             auto_mode=False,
@@ -333,7 +338,8 @@ def process_playlists(playlists, output_path, auto_mode, platform, args, cookie_
                         output_name = get_unique_filename(safe_title, folder, output_format)
                         downloaded_file = download_video(
                             entry_url, video_id, audio_id, folder, output_name, output_format,
-                            platform, cookie_file_to_use, subtitle_options=subtitle_download_options
+                            platform, cookie_file_to_use, subtitle_options=subtitle_download_options,
+                            comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
                         )
                         if downloaded_file:
                             print(Fore.GREEN + f"Видео {idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
@@ -430,6 +436,8 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
                             continue
                         video_id, audio_id, desired_ext, video_ext, audio_ext, video_codec, audio_codec = choose_format(entry_info['formats'], auto_mode=False, bestvideo=args.bestvideo, bestaudio=args.bestaudio)
                         subtitle_download_options = ask_and_select_subtitles(entry_info, auto_mode=False)
+                        chapters = entry_info.get("chapters")
+                        has_chapters = isinstance(chapters, list) and len(chapters) > 0
                         output_format = ask_output_format(
                             desired_ext,
                             auto_mode=False,
@@ -488,6 +496,8 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
                         entry_info = safe_get_video_info(entry_url, platform, cookie_file_to_use)
                         video_id, audio_id, desired_ext, video_ext, audio_ext, video_codec, audio_codec = choose_format(entry_info['formats'])
                         subtitle_download_options = ask_and_select_subtitles(entry_info)
+                        chapters = entry_info.get("chapters")
+                        has_chapters = isinstance(chapters, list) and len(chapters) > 0
                         output_format = ask_output_format(
                             desired_ext,
                             auto_mode=False,
@@ -613,7 +623,8 @@ def download_tasks(tasks):
 
         downloaded_file = download_video(
             entry_url, video_id_final, audio_id_final, task["folder"], output_name, task["output_format"],
-            task["platform"], task["cookie_file_to_use"], subtitle_options=task["subtitle_options"]
+            task["platform"], task["cookie_file_to_use"], subtitle_options=task["subtitle_options"],
+            comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
         )
         if downloaded_file:
             print(Fore.GREEN + f"Видео успешно скачано: {downloaded_file}" + Style.RESET_ALL)

@@ -21,7 +21,6 @@ except ImportError:
 requests = importlib.import_module('requests')
 packaging = importlib.import_module('packaging')
 from packaging.version import parse as parse_version
-from glob import glob
 
 ## --- Универсальный импорт и автообновление внешних модулей ---
 ## Используется для автоматической установки и обновления зависимостей

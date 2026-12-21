@@ -19,3 +19,4 @@ USER_SELECTED_OUTPUT_FORMAT = None     # Итоговый формат файл�
 USER_SELECTED_CHAPTER_FILENAME = None  # Имя файла глав
 USER_SELECTED_OUTPUT_NAME = None       # Имя итогового файла
 USER_SELECTED_OUTPUT_PATH = None       # Путь для сохранения
+USER_SAVE_SOURCE_URL = True            # Сохранять исходную ссылку в «Комментарий» файла

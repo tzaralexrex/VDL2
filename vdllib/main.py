@@ -82,6 +82,13 @@ def main():
     args = parse_args()
     auto_mode = args.auto
     raw_url = args.url
+    # --- Сохранение исходной ссылки в «Комментарий» файла (один вопрос за сеанс) ---
+    save_source_url = state.USER_SAVE_SOURCE_URL
+    if not auto_mode:
+        ans = input(Fore.CYAN + "Сохранять исходную ссылку в поле «Комментарий» файла? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+        save_source_url = ans != "0"
+        state.USER_SAVE_SOURCE_URL = save_source_url
+        log_debug(f"Сохранение исходной ссылки в «Комментарий»: {save_source_url}")
     while True:
         if not raw_url:
             raw_url = input(Fore.CYAN + "Введите ссылку: " + Style.RESET_ALL).strip()
@@ -518,7 +525,8 @@ def main():
             log_debug(f"subtitle_options переданы: {subtitle_download_options}")
             downloaded_file = download_video(
                 entry_url, video_id, audio_id, output_path, output_name, output_format,
-                platform, cookie_file_to_use, subtitle_options=subtitle_download_options
+                platform, cookie_file_to_use, subtitle_options=subtitle_download_options,
+                comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
             )
             if downloaded_file:
                 print(Fore.GREEN + f"Видео {first_idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
@@ -531,7 +539,8 @@ def main():
                         downloaded_file, output_name, output_path,
                         subs_to_integrate_langs, subtitle_download_options,
                         integrate_subs, keep_sub_files,
-                        integrate_chapters, keep_chapter_file, chapter_filename
+                        integrate_chapters, keep_chapter_file, chapter_filename,
+                        comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
                     )
                 else:
                     print(Fore.RED + "Ошибка: итоговый файл для интеграции не найден." + Style.RESET_ALL)
@@ -574,7 +583,8 @@ def main():
                     log_debug(f"subtitle_options переданы: {subtitle_download_options}")
                     downloaded_file = download_video(
                         entry_url, video_id_auto, audio_id_auto, output_path, output_name, output_format,
-                        platform, cookie_file_to_use, subtitle_options=subtitle_download_options
+                        platform, cookie_file_to_use, subtitle_options=subtitle_download_options,
+                        comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
                     )
                     if downloaded_file:
                         print(Fore.GREEN + f"Видео {idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
@@ -744,7 +754,8 @@ def main():
                     log_debug(f"subtitle_options переданы: {subtitle_download_options}")
                     downloaded_file = download_video(
                         entry_url, video_id, audio_id, output_path, output_name, output_format,
-                        platform, cookie_file_to_use, subtitle_options=subtitle_download_options
+                        platform, cookie_file_to_use, subtitle_options=subtitle_download_options,
+                        comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
                     )
                     if downloaded_file:
                         print(Fore.GREEN + f"Видео {idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
@@ -898,7 +909,8 @@ def main():
             output_path, output_name,
             output_format, platform,
             cookie_file_to_use,
-            subtitle_download_options
+            subtitle_download_options,
+            comment_url=url if state.USER_SAVE_SOURCE_URL else None
         )
         if downloaded_file:
             print(Fore.GREEN + f"\nВидео успешно скачано: {downloaded_file}" + Style.RESET_ALL)
@@ -930,7 +942,8 @@ def main():
                     downloaded_file, output_name, output_path,
                     subs_to_integrate_langs, subtitle_download_options,
                     integrate_subs, keep_sub_files,
-                    integrate_chapters, keep_chapter_file, chapter_filename
+                    integrate_chapters, keep_chapter_file, chapter_filename,
+                    comment_url=url if state.USER_SAVE_SOURCE_URL else None
                 )
             else:
                 print(Fore.RED + "Ошибка: итоговый файл для интеграции не найден." + Style.RESET_ALL)
@@ -959,7 +972,8 @@ def main():
                     downloaded_file, output_name, output_path,
                     subs_to_integrate_langs, subtitle_download_options,
                     integrate_subs, keep_sub_files,
-                    integrate_chapters, keep_chapter_file, chapter_filename
+                    integrate_chapters, keep_chapter_file, chapter_filename,
+                    comment_url=url if state.USER_SAVE_SOURCE_URL else None
                 )
             else:
                 print(Fore.RED + "Ошибка: итоговый файл для интеграции не найден." + Style.RESET_ALL)

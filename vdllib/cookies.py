@@ -130,7 +130,17 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
     # 2. Попытка извлечь куки из браузера
     if state.system == "darwin":
         print(Fore.YELLOW + "Safari не поддерживается для автоматического получения куков. Используйте Chrome или Firefox, либо экспортируйте куки вручную." + Style.RESET_ALL)
-    browsers_to_try = ['chrome', 'edge', 'firefox']
+    # На Windows Chrome/Edge защищают куки App-Bound Encryption (Chromium 127+):
+    # расшифровать их сторонней программой нельзя в принципе. Чтобы не тратить
+    # по 6-11 секунд на заведомо безнадёжные попытки, идём сразу в Firefox,
+    # а если его нет/не вышло - сразу подсказка о ручном экспорте.
+    if state.system == "windows":
+        browsers_to_try = ['firefox']
+        skipped_hint = ("Chrome и Edge пропущены: их куки защищены App-Bound Encryption "
+                        "(Chromium 127+), автоматическое извлечение невозможно.")
+    else:
+        browsers_to_try = ['chrome', 'edge', 'firefox']
+        skipped_hint = None
     browser_functions = {
         'chrome': browser_cookie3.chrome,
         'edge': browser_cookie3.edge,
@@ -193,12 +203,14 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
             log_debug(f"Общая ошибка при получении куков из {browser} для {platform.capitalize()}:\n{traceback.format_exc()}")
 
     # Если не удалось получить куки ни одним способом — даём понятную инструкцию
+    if skipped_hint:
+        print(Fore.YELLOW + skipped_hint + Style.RESET_ALL)
     print(Fore.YELLOW +
           f"Не удалось автоматически получить куки для {platform.capitalize()}.\n"
           f"Как получить их вручную:\n"
           f"  1) Установите расширение «Get cookies.txt LOCALLY» (Chrome/Edge/Firefox);\n"
-          f"  2) Залогиньтесь на {platform.capitalize()} в браузере и экспортируйте куки\n"
-          f"     через расширение в формате Netscape;\n"
+          f"  2) Залогиньтесь на {platform.capitalize()} в этом браузере и экспортируйте куки\n"
+          f"     в формате Netscape (файл .txt);\n"
           f"  3) Сохраните файл как {cookie_file} в папку скрипта (рядом с vdl.py)\n"
           f"     и запустите скачивание снова - файл будет проверен и использован."
           + Style.RESET_ALL)

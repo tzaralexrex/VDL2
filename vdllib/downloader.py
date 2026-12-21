@@ -16,6 +16,7 @@ from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, 
 from .ffmpeg_utils import detect_ffmpeg_path
 from .fs_utils import parse_selection
 from .logger import log_debug
+from .muxing import set_comment_tag
 from .subtitles import normalize_srt_file
 from .urlutils import check_url_exists
 from .video_info import get_video_info
@@ -254,9 +255,12 @@ def download_video(
         output_path, output_name,
         merge_format, platform,
         cookie_file_path=None,
-        subtitle_options=None):
+        subtitle_options=None,
+        comment_url=None):
     """
     Скачивает (и, при необходимости, сливает) выбранные потоки.
+    comment_url, если задан, записывается в поле «Комментарий» итогового
+    файла (тег COMMENT / атом ©cmt) после успешного скачивания.
     Возвращает путь к итоговому файлу либо None.
     """
     full_tmpl = str(Path(output_path) / f"{output_name}.%(ext)s")
@@ -364,11 +368,15 @@ def download_video(
             # ---- поиск итогового файла ----
             candidate = last_file[0] or full_tmpl.replace('%(ext)s', merge_format)
             if Path(candidate).is_file():
+                if comment_url:
+                    set_comment_tag(candidate, comment_url)
                 return candidate
 
             base_low = output_name.lower()
             for fn in Path(output_path).iterdir():
                 if fn.name.lower().startswith(base_low) and fn.name.lower().endswith(f'.{merge_format}'):
+                    if comment_url:
+                        set_comment_tag(fn.resolve(), comment_url)
                     return str(fn.resolve())
 
             return None

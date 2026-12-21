@@ -35,14 +35,53 @@ def save_chapters_to_file(chapters, path):
         log_debug(f"Ошибка сохранения файла глав (ffmetadata): {e}")
         return False
 
+def set_comment_tag(filepath, comment):
+    """
+    Записывает произвольный текст в поле «Комментарий» метаданных файла
+    (для MKV это тег COMMENT, для MP4 атом ©cmt - отображается как
+    «Комментарий» в свойствах Проводника Windows). Потоки копируются без
+    перекодирования. Не менять файл, если комментарий пустой.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    comment = (comment or "").strip()
+    if not comment:
+        return True
+    try:
+        src = Path(filepath)
+        if not src.is_file():
+            log_debug(f"set_comment_tag: файл не найден: {filepath}")
+            return False
+        tmp = src.with_name(src.stem + ".__tagged__" + src.suffix)
+        ffmpeg_cmd = ['ffmpeg', '-y', '-loglevel', 'error', '-i', str(src),
+                      '-c', 'copy', '-map', '0',
+                      '-metadata', f'comment={comment}',
+                      str(tmp)]
+        subprocess.run(ffmpeg_cmd, check=True)
+        tmp.replace(src)
+        print(Fore.GREEN + f"Исходная ссылка записана в «Комментарий» файла: {src.name}" + Style.RESET_ALL)
+        log_debug(f"set_comment_tag: «Комментарий» = {comment}")
+        return True
+    except Exception as e:
+        # Сбой записи тега не должен портить скачанный файл
+        log_debug(f"set_comment_tag: ошибка записи «Комментария»: {e}\n{traceback.format_exc()}")
+        print(Fore.YELLOW + f"Не удалось записать «Комментарий» (файл не тронут): {e}" + Style.RESET_ALL)
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+        return False
+
 def mux_mkv_with_subs_and_chapters(
     downloaded_file, output_name, output_path,
     subs_to_integrate_langs, subtitle_download_options,
     integrate_subs, keep_sub_files,
-    integrate_chapters, keep_chapter_file, chapter_filename
+    integrate_chapters, keep_chapter_file, chapter_filename,
+    comment_url=None
 ):
     """
     Объединяет видео, субтитры и главы в итоговый MKV-файл.
+    comment_url записывается в тег «Комментарий» (COMMENT) итогового MKV.
     Защищено от передачи None в операции с путями и от path-injection.
     Поддержка: Windows, MacOS, Linux.
     """
@@ -132,6 +171,11 @@ def mux_mkv_with_subs_and_chapters(
     ffmpeg_cmd += ['-map', '0']
     for idx in range(1, 1 + len(sub_paths)):
         ffmpeg_cmd += ['-map', str(idx)]
+
+    # Тег «Комментарий» с исходной ссылкой (ставится до map_metadata из ffmeta,
+    # чтобы не был затёрт глобальными метаданными входа с главами)
+    if comment_url:
+        ffmpeg_cmd += ['-metadata', f'comment={comment_url}']
 
     # Копирование кодеков
     final_mkv = output_path_abs / f"{safe_output_name}_muxed.mkv"
