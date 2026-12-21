@@ -5,6 +5,7 @@
 import platform
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 from . import state
@@ -63,6 +64,81 @@ def _default_terminal_folder():
     """
     return _read_last_dir() or Path(InitialDir)
 
+# Скрытый Tk-корень кэшируется на весь сеанс и переиспользуется: повторные
+# tk.Tk()/destroy() при каждом диалоге заново инициализировали Tcl, что при
+# нескольких диалогах подряд (плейлист из нескольких видео) нестабильно.
+_dialog_root = None
+
+def _get_dialog_root():
+    """
+    Возвращает скрытый Tk-корень для диалога выбора папки: создаёт при первом
+    вызове, далее переиспользует; при сбое пересоздаёт.
+    Поддержка: Windows (вызывается только из GUI-ветки select_output_folder).
+    """
+    global _dialog_root
+    if _dialog_root is not None:
+        try:
+            if _dialog_root.winfo_exists():
+                return _dialog_root
+        except Exception:
+            pass
+        _dialog_root = None
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        # toolwindow: не попадает в панель задач и Alt-Tab (окно 1x1 пиксель)
+        root.attributes('-toolwindow', True)
+    except Exception:
+        pass
+    _dialog_root = root
+    return root
+
+def _reset_dialog_root():
+    """
+    Уничтожает кэшированный Tk-корень: вызывается после сбоя диалога, чтобы
+    следующий диалог начался с чистым Tcl-интерпретатором.
+    Поддержка: Windows.
+    """
+    global _dialog_root
+    if _dialog_root is not None:
+        try:
+            _dialog_root.destroy()
+        except Exception:
+            pass
+        _dialog_root = None
+
+def _force_window_foreground(root, user32):
+    """
+    Делает окно-владелец диалога активным, чтобы нативный диалог открылся на
+    переднем плане, БЕЗ AttachThreadInput.
+
+    Почему убран AttachThreadInput: он объединял очередь ввода нашего потока
+    с очередью чужого foreground-потока (консоли или любого приложения
+    пользователя). Если тот поток занят или перестаёт качать сообщения,
+    объединённая очередь встаёт: диалог открыт, но не реагирует на мышь и
+    не закрывается — именно это наблюдалось в журнале от 2026-12-21 19:23
+    (третье видео плейлиста, окно выбора папки «зависло»). Здесь очереди
+    ввода не трогаются: короткое «нажатие» Alt имитирует свежий ввод
+    пользователя, после чего система разрешает SetForegroundWindow
+    фоновому процессу. Окно-владелец делается 1x1 пиксель в центре экрана
+    (его не видно — диалог открывается поверх).
+    Поддержка: Windows.
+    """
+    try:
+        root.geometry("1x1+%d+%d" % (root.winfo_screenwidth() // 2,
+                                     root.winfo_screenheight() // 2))
+        root.deiconify()
+        root.update_idletasks()
+        hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
+        VK_MENU = 0x12            # клавиша Alt
+        KEYEVENTF_KEYUP = 0x0002
+        user32.keybd_event(VK_MENU, 0, 0, 0)
+        user32.keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0)
+        user32.SetForegroundWindow(hwnd)
+        root.update()
+    except Exception as e:
+        log_debug(f"Не удалось поднять окно-владелец диалога на передний план: {e}")
+
 def select_output_folder(auto_mode=False):
     """
     Запрашивает у пользователя папку для сохранения файлов.
@@ -83,41 +159,41 @@ def select_output_folder(auto_mode=False):
         return _select_output_folder_terminal()
     if system == "windows" and tk is not None and filedialog is not None:
         try:
-            # Сохраняем хэндл активного окна
             user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
-            current_thread_id = kernel32.GetCurrentThreadId()
+            log_debug("Диалог выбора папки: открываю (tkinter)")
+            # Запоминаем окно, активное перед диалогом, чтобы вернуть ему фокус
             foreground_window = user32.GetForegroundWindow()
-            fg_thread_id = user32.GetWindowThreadProcessId(foreground_window, None)
-            attached = bool(user32.AttachThreadInput(fg_thread_id, current_thread_id, True))
+            root = _get_dialog_root()
+            _force_window_foreground(root, user32)
+            folder = filedialog.askdirectory(parent=root,
+                                             title="Выберите папку",
+                                             initialdir=str(_default_terminal_folder()))
             try:
-                root = tk.Tk()
                 root.withdraw()
-                # Диалог открываем в последней использованной папке
-                folder = filedialog.askdirectory(title="Выберите папку",
-                                                 initialdir=str(_default_terminal_folder()))
-                root.destroy()
-            finally:
-                # Отвязываем потоки В ЛЮБОМ СЛУЧАЕ: без detach остаются
-                # привязанные input-потоки, и после закрытия диалога окно
-                # консоли может перестать принимать ввод (визуально - «завис»).
-                # Отдельной функции DetachThreadInput в Win32 нет: отсоединение
-                # делается через AttachThreadInput(..., False).
-                if attached:
-                    try:
-                        user32.AttachThreadInput(fg_thread_id, current_thread_id, False)
-                    except Exception:
-                        pass
-            # Возвращаем фокус обратно к окну
-            user32.SetForegroundWindow(foreground_window)
+            except Exception:
+                pass
             if folder:
-                return Path(folder).resolve()
-            else:
-                print(Fore.YELLOW + "Папка не выбрана. Попробуйте снова." + Style.RESET_ALL)
+                folder_path = Path(folder).resolve()
+                log_debug(f"Диалог выбора папки: выбрана папка {folder_path}")
+                # Запоминаем выбор и в GUI-режиме: подсказка -t и initialdir
+                # следующего диалога не отстанут от реального выбора (раньше
+                # last_dir.txt обновлялся только в терминальном режиме).
+                _write_last_dir(folder_path)
+                try:
+                    # Возвращаем фокус консоли, откуда запущен скрипт (best effort)
+                    if foreground_window:
+                        user32.SetForegroundWindow(foreground_window)
+                except Exception:
+                    pass
+                return folder_path
+            log_debug("Диалог выбора папки: пользователь закрыл окно без выбора")
+            print(Fore.YELLOW + "Папка не выбрана. Попробуйте снова." + Style.RESET_ALL)
         except Exception as e:
+            log_debug(f"Ошибка выбора папки через tkinter: {e}\n{traceback.format_exc()}")
+            # Tcl-интерпретатор мог быть повреждён — сбрасываем кэш корня
+            _reset_dialog_root()
             print(Fore.YELLOW + f"Ошибка при открытии диалога выбора папки: {e}" + Style.RESET_ALL)
-            log_debug(f"Ошибка выбора папки через tkinter: {e}")
-    # Fallback для не-Windows или если tkinter не работает
+    # Fallback для не-Windows, отмены или если tkinter не работает
     return _select_output_folder_terminal()
 
 def _select_output_folder_terminal():
