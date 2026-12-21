@@ -13,7 +13,7 @@ from pathlib import Path
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES
 from .cookies import get_cookies_for_platform
 from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, yt_dlp
-from .ffmpeg_utils import detect_ffmpeg_path
+from .ffmpeg_utils import detect_ffmpeg_path, ffmpeg_exec
 from .fs_utils import parse_selection
 from .logger import log_debug
 from .muxing import set_comment_tag
@@ -657,7 +657,7 @@ def download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path=
             f.write(f"file '{temp_folder / f'frag_{idx:04d}.ts'}'\n")
     final_file = Path(output_path) / f"{output_name}.mp4"
     ffmpeg_cmd = [
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+        ffmpeg_exec(), "-y", "-f", "concat", "-safe", "0",
         "-i", str(concat_file),
         "-c", "copy", str(final_file)
     ]

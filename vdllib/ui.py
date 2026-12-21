@@ -3,28 +3,18 @@
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 2250-2314)
 
 import platform
+import sys
 import time
 
 from . import state
 from .deps import Fore, Style
-from .logger import log_debug
 
 # Охрана платформенных импортов (перенос из начала vdl.py)
 if state.system == "windows":
     import msvcrt
-    import ctypes
 elif state.system == "darwin":
-    # MacOS: msvcrt и ctypes не нужны
+    # MacOS: msvcrt не нужен
     pass
-
-def wait_input(flag):
-    """
-    Ожидает нажатие Enter в отдельном потоке, устанавливает флаг при вводе.
-    Используется для кроссплатформенного ожидания ввода с таймаутом.
-    Поддержка: Windows, MacOS, Linux.
-    """
-    input()
-    flag[0] = True
 
 def wait_keys(wait_only_enter, enter_pressed, timeout):
     """
@@ -64,21 +54,37 @@ def wait_keys(wait_only_enter, enter_pressed, timeout):
                     return
                 time.sleep(0.05)
         else:
-            # Кроссплатформенный вариант: input с таймаутом через поток
-            import threading
-            flag = [False]
-            input_thread = threading.Thread(target=wait_input, args=(flag,))
-            input_thread.daemon = True
-            input_thread.start()
-            for left in range(timeout, 0, -1):
-                print(f"\rОжидание... {left} сек. ", end='', flush=True)
-                input_thread.join(1)
-                if flag[0]:
+            # POSIX (MacOS/Linux): select по stdin с таймаутом. Раньше здесь был
+            # поток с input(): после таймаута поток оставался заблокированным на
+            # stdin и «съедал» первую строку следующего запроса — ввод «пропадал».
+            import select
+            start_time = time.time()
+            last_sec = -1
+            while True:
+                elapsed = time.time() - start_time
+                left = int(timeout - elapsed)
+                if not wait_only_enter[0] and left != last_sec and left >= 0:
+                    print(f"\rОжидание... {left} сек. ", end='', flush=True)
+                    last_sec = left
+                ready, _, _ = select.select([sys.stdin], [], [], 0.1)
+                if ready:
+                    line = sys.stdin.readline()
+                    if line == '':  # EOF на stdin
+                        print()
+                        return
+                    text = line.strip()
+                    if text.startswith(' '):
+                        # Пауза: строка, начинающаяся с пробела (аналог Space в Windows)
+                        wait_only_enter[0] = True
+                        print(Fore.CYAN + "\nПауза: нажмите Enter для продолжения..." + Style.RESET_ALL)
+                        continue
+                    # Enter (пустая строка) или любой другой текст — продолжаем
                     print()
                     enter_pressed[0] = True
                     return
-            print()
-            return
+                if not wait_only_enter[0] and elapsed >= timeout:
+                    print()
+                    return
     except Exception:
         print()
         return

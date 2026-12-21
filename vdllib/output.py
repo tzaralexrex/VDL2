@@ -4,10 +4,11 @@
 
 import platform
 import subprocess
+import sys
 from pathlib import Path
 
 from . import state
-from .config import InitialDir
+from .config import InitialDir, LAST_DIR_FILE
 from .deps import Fore, Style
 from .logger import log_debug
 
@@ -16,16 +17,59 @@ if state.system == "windows":
     import ctypes
 
 try:
-    from tkinter import filedialog, Tk
+    from tkinter import filedialog
     import tkinter as tk
 except ImportError:
     tk = None
     filedialog = None
 
+def _last_dir_path():
+    """Путь к файлу-памятке последней папки (рядом со скриптом)."""
+    return Path(sys.argv[0]).resolve().parent / LAST_DIR_FILE
+
+def _read_last_dir():
+    """
+    Читает последнюю использованную папку из файла-памятки.
+    Возвращает Path или None, если файла нет / папка не существует / запись битая.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    try:
+        f = _last_dir_path()
+        if f.is_file():
+            p = Path(f.read_text(encoding='utf-8').strip())
+            if p.is_dir():
+                return p
+    except Exception as e:
+        log_debug(f"last_dir: не удалось прочитать {LAST_DIR_FILE}: {e}")
+    return None
+
+def _write_last_dir(folder):
+    """
+    Запоминает папку в файле-памятке (для следующих запусков в --terminal).
+    Ошибки не критичны: подсказка по умолчанию просто не появится.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    try:
+        _last_dir_path().write_text(str(folder), encoding='utf-8')
+        log_debug(f"last_dir: запомнена папка {folder}")
+    except Exception as e:
+        log_debug(f"last_dir: не удалось записать {LAST_DIR_FILE}: {e}")
+
+def _default_terminal_folder():
+    """
+    Папка по умолчанию для терминального ввода пути: последняя использованная
+    (из last_dir.txt), иначе InitialDir из config.py.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    return _read_last_dir() or Path(InitialDir)
+
 def select_output_folder(auto_mode=False):
     """
     Запрашивает у пользователя папку для сохранения файлов.
     В автоматическом режиме выбирает папку по умолчанию.
+    В терминальном режиме (ключ -t/--terminal) путь вводится в терминале,
+    без tkinter-диалога: по умолчанию предлагается последняя использованная
+    папка (запоминается в last_dir.txt), иначе InitialDir.
     Поддержка: Windows, MacOS, Linux.
     """
     print("\n" + Fore.CYAN + "Выберите папку для сохранения видео" + Style.RESET_ALL)
@@ -35,6 +79,8 @@ def select_output_folder(auto_mode=False):
         folder.mkdir(exist_ok=True)
         print(Fore.GREEN + f"Автоматически выбрана папка: {folder}" + Style.RESET_ALL)
         return folder
+    if state.USER_TERMINAL_MODE:
+        return _select_output_folder_terminal()
     if system == "windows" and tk is not None and filedialog is not None:
         try:
             # Сохраняем хэндл активного окна
@@ -42,13 +88,26 @@ def select_output_folder(auto_mode=False):
             kernel32 = ctypes.windll.kernel32
             current_thread_id = kernel32.GetCurrentThreadId()
             foreground_window = user32.GetForegroundWindow()
-            user32.AttachThreadInput(user32.GetWindowThreadProcessId(foreground_window, None), current_thread_id, True)
-
-            root = tk.Tk()
-            root.withdraw()
-            folder = filedialog.askdirectory(title="Выберите папку")
-            root.destroy()
-
+            fg_thread_id = user32.GetWindowThreadProcessId(foreground_window, None)
+            attached = bool(user32.AttachThreadInput(fg_thread_id, current_thread_id, True))
+            try:
+                root = tk.Tk()
+                root.withdraw()
+                # Диалог открываем в последней использованной папке
+                folder = filedialog.askdirectory(title="Выберите папку",
+                                                 initialdir=str(_default_terminal_folder()))
+                root.destroy()
+            finally:
+                # Отвязываем потоки В ЛЮБОМ СЛУЧАЕ: без detach остаются
+                # привязанные input-потоки, и после закрытия диалога окно
+                # консоли может перестать принимать ввод (визуально - «завис»).
+                # Отдельной функции DetachThreadInput в Win32 нет: отсоединение
+                # делается через AttachThreadInput(..., False).
+                if attached:
+                    try:
+                        user32.AttachThreadInput(fg_thread_id, current_thread_id, False)
+                    except Exception:
+                        pass
             # Возвращаем фокус обратно к окну
             user32.SetForegroundWindow(foreground_window)
             if folder:
@@ -59,37 +118,41 @@ def select_output_folder(auto_mode=False):
             print(Fore.YELLOW + f"Ошибка при открытии диалога выбора папки: {e}" + Style.RESET_ALL)
             log_debug(f"Ошибка выбора папки через tkinter: {e}")
     # Fallback для не-Windows или если tkinter не работает
+    return _select_output_folder_terminal()
+
+def _select_output_folder_terminal():
+    """
+    Терминальный выбор папки: ввод пути с подсказкой последней использованной.
+    Поддержка: Windows, MacOS, Linux.
+    """
     while True:
-        if auto_mode:
-            folder = Path(InitialDir).resolve()
-            folder.mkdir(exist_ok=True)
-            print(Fore.GREEN + f"Автоматически выбрана папка: {folder}" + Style.RESET_ALL)
-            return folder
-        print(Fore.CYAN + f"Введите путь к папке для сохранения (Enter — использовать папку по умолчанию: {InitialDir}): " + Style.RESET_ALL)
+        default_folder = _default_terminal_folder()
+        print(Fore.CYAN + f"Введите путь к папке для сохранения (Enter — использовать: {default_folder}): " + Style.RESET_ALL)
         folder = input().strip()
         if not folder:
-            folder_path = Path(InitialDir).resolve()
+            folder_path = Path(default_folder).resolve()
             print(Fore.GREEN + f"Используется папка по умолчанию: {folder_path}" + Style.RESET_ALL)
         else:
-            folder_path = Path(folder).resolve()
+            # Срезаем кавычки — PowerShell-пути копируются в кавычках
+            folder = folder.strip('"')
+            folder_path = Path(folder).expanduser().resolve()
         # Проверка на запрещённые символы
         if any(s in folder_path.name for s in ['*', '?', '<', '>', '|', '"', ':']):
             print(Fore.RED + "Путь содержит запрещённые символы. Попробуйте снова." + Style.RESET_ALL)
             continue
         if not folder_path.is_dir():
-            print(Fore.RED + f"Папка '{folder_path}' не существует." + Style.RESET_ALL)
-            create_ans = input(Fore.CYAN + "Создать эту папку? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+            create_ans = input(Fore.CYAN + f"Папка '{folder_path}' не существует. Создать её? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             if create_ans in ("", "1"):
                 try:
                     folder_path.mkdir(parents=True, exist_ok=True)
                     print(Fore.GREEN + f"Папка '{folder_path}' создана." + Style.RESET_ALL)
-                    return folder_path
                 except Exception as e:
                     print(Fore.RED + f"Не удалось создать папку: {e}" + Style.RESET_ALL)
                     continue
             else:
                 print(Fore.YELLOW + "Введите путь к существующей папке." + Style.RESET_ALL)
                 continue
+        _write_last_dir(folder_path)
         return folder_path
 
 def ask_output_filename(default_name, output_path, output_format, auto_mode=False):

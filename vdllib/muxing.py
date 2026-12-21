@@ -8,6 +8,7 @@ import traceback
 from pathlib import Path
 
 from .deps import Fore, Style, ffmpeg
+from .ffmpeg_utils import ffmpeg_exec, ffprobe_exec
 from .logger import log_debug
 
 def save_chapters_to_file(chapters, path):
@@ -52,7 +53,7 @@ def set_comment_tag(filepath, comment):
             log_debug(f"set_comment_tag: файл не найден: {filepath}")
             return False
         tmp = src.with_name(src.stem + ".__tagged__" + src.suffix)
-        ffmpeg_cmd = ['ffmpeg', '-y', '-loglevel', 'error', '-i', str(src),
+        ffmpeg_cmd = [ffmpeg_exec(), '-y', '-loglevel', 'error', '-i', str(src),
                       '-c', 'copy', '-map', '0',
                       '-metadata', f'comment={comment}',
                       str(tmp)]
@@ -118,7 +119,7 @@ def mux_mkv_with_subs_and_chapters(
         return False
 
     # Формируем список входных файлов для ffmpeg корректно (без лишних кавычек)
-    ffmpeg_cmd = ['ffmpeg', '-y', '-loglevel', 'error']
+    ffmpeg_cmd = [ffmpeg_exec(), '-y', '-loglevel', 'error']
     input_paths = []
 
     # основной входной файл (видео или уже собранный yt-dlp mkv/mp4)
@@ -296,7 +297,9 @@ def check_mkv_integrity(filepath, expected_video_codec=None, expected_audio_code
         # show_chapters=None ffmpeg-python превращает в флаг -show-chapters:
         # без него probe вообще не возвращает ключ 'chapters', и проверка глав
         # ложно проваливалась после каждой сборки (двойная интеграция в логах)
-        probe = ffmpeg.probe(filepath, show_chapters=None)
+        # cmd=ffprobe_exec(): если ffmpeg найден рядом со скриптом, ffprobe
+        # лежит там же и в PATH его может не быть
+        probe = ffmpeg.probe(filepath, show_chapters=None, cmd=ffprobe_exec())
         streams = probe.get('streams', [])
         video_ok = audio_ok = subs_ok = chaps_ok = True
 

@@ -35,6 +35,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Universal Video Downloader", add_help=True)
     parser.add_argument('url', nargs='?', help='Ссылка на видео или плейлист')
     parser.add_argument('--auto', '-a', action='store_true', help='Автоматический режим (не задавать вопросов)')
+    parser.add_argument('--terminal', '-t', action='store_true', help='Все запросы только в терминале, без окон диалогов (для удалённой консоли)')
     parser.add_argument('--bestvideo', action='store_true', help='Использовать bestvideo')
     parser.add_argument('--bestaudio', action='store_true', help='Использовать bestaudio')
     # Для совместимости с одиночным тире и без тире
@@ -46,10 +47,12 @@ def parse_args():
             if re.match(r'^https?://', arg):
                 args.url = arg
                 break
-    # Поддержка ключей без тире (например, auto, bestvideo)
+    # Поддержка ключей без тире (например, auto, bestvideo, terminal)
     for arg in sys.argv[1:]:
         if arg.lower() == 'auto':
             args.auto = True
+        if arg.lower() == 'terminal':
+            args.terminal = True
         if arg.lower() == 'bestvideo':
             args.bestvideo = True
         if arg.lower() == 'bestaudio':
@@ -82,13 +85,11 @@ def main():
     args = parse_args()
     auto_mode = args.auto
     raw_url = args.url
-    # --- Сохранение исходной ссылки в «Комментарий» файла (один вопрос за сеанс) ---
-    save_source_url = state.USER_SAVE_SOURCE_URL
-    if not auto_mode:
-        ans = input(Fore.CYAN + "Сохранять исходную ссылку в поле «Комментарий» файла? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
-        save_source_url = ans != "0"
-        state.USER_SAVE_SOURCE_URL = save_source_url
-        log_debug(f"Сохранение исходной ссылки в «Комментарий»: {save_source_url}")
+    # Терминальный режим: все запросы в консоли, без GUI-диалогов
+    # (удалённая консоль PowerShell, сервер без рабочего стола и т.п.)
+    state.USER_TERMINAL_MODE = bool(getattr(args, 'terminal', False))
+    if state.USER_TERMINAL_MODE:
+        log_debug("Режим --terminal: диалоги отключены, все запросы в терминале")
     while True:
         if not raw_url:
             raw_url = input(Fore.CYAN + "Введите ссылку: " + Style.RESET_ALL).strip()
@@ -97,6 +98,15 @@ def main():
         else:
             print(Fore.CYAN + f"Ссылка получена из командной строки: {raw_url}" + Style.RESET_ALL)
         log_debug(f"Введена ссылка: {raw_url}")
+
+        # --- Сохранение исходной ссылки в «Комментарий» файла (один вопрос за сеанс,
+        # задаётся ПОСЛЕ ввода ссылки) ---
+        if not auto_mode and state.USER_SAVE_SOURCE_URL is None:
+            ans = input(Fore.CYAN + "Сохранять исходную ссылку в поле «Комментарий» файла? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+            state.USER_SAVE_SOURCE_URL = ans != "0"
+            log_debug(f"Сохранение исходной ссылки в «Комментарий»: {state.USER_SAVE_SOURCE_URL}")
+        elif auto_mode:
+            state.USER_SAVE_SOURCE_URL = True
 
         platform, url = extract_platform_and_url(raw_url)
         log_debug(f"Определена платформа: {platform}, очищенный URL: {url}")

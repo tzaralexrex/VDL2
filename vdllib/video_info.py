@@ -38,31 +38,47 @@ def _needs_cookies(err_text):
     ))
 
 
+# Флаг сеанса: на YouTube без куков уже поймали бот-чек / требование авторизации.
+# Бот-чек YouTube привязан к IP и сеансу, а не к конкретному URL, поэтому после
+# первого отказа попытки без куков для остальных URL этого сеанса не повторяем:
+# идём сразу с куками (экономит ~20-30 с и один «провальный» запрос на видео).
+_YT_NEEDS_COOKIES = False
+
+
 def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None):
     """
     Получает информацию о видео/плейлисте через yt-dlp.
     Повторные запросы того же URL в течение 5 минут берутся из кэша.
-    Для YouTube куки подключаются только если без них не вышло: залогиненная
-    сессия без PO-токена получает от веб-клиента лишь сторборды
-    («Only images are available»), тогда как без куков потоки отдаются.
+    Для YouTube куки подключаются, если без них не вышло (бот-чек «Sign in to
+    confirm you're not a bot» и т.п.): залогиненная сессия без PO-токена
+    получает от веб-клиента лишь сторборды («Only images are available»),
+    тогда как без куков публичные потоки отдаются. После первого требования
+    куков в сеансе остальные YouTube-URL запрашиваются сразу с куками.
     Поддержка: Windows, MacOS, Linux.
     """
+    global _YT_NEEDS_COOKIES
     log_debug(f"get_video_info: Итоговая платформа: {platform}, URL: {url}")
 
     if platform == "youtube" and (cookie_file_path or cookiesfrombrowser):
         # Попытка без куков: публичные видео так и качаются. Если недавно для
-        # этого URL куки уже понадобились (маркер в кэше) - сразу с куками.
+        # этого URL куки уже понадобились (маркер в кэше) или в этом сеансе
+        # уже был бот-чек - сразу с куками.
         flat = True if ("list=" in url or "/playlist" in url) else None
         nc_key = (url, platform, None, None, flat)
         neg = _INFO_CACHE.get(nc_key)
-        if not (neg is not None and (time.time() - neg[0]) < _INFO_CACHE_TTL
-                and isinstance(neg[1], dict) and neg[1].get('__needs_cookies__')):
+        neg_recent = (neg is not None and (time.time() - neg[0]) < _INFO_CACHE_TTL
+                      and isinstance(neg[1], dict) and neg[1].get('__needs_cookies__'))
+        if not (_YT_NEEDS_COOKIES or neg_recent):
             try:
                 return _get_video_info_uncached(url, platform, None, None)
             except DownloadError as e:
                 if not _needs_cookies(str(e)):
                     raise
                 _INFO_CACHE[nc_key] = (time.time(), {'__needs_cookies__': True})
+                if not _YT_NEEDS_COOKIES:
+                    _YT_NEEDS_COOKIES = True
+                    print(Fore.YELLOW + "YouTube потребовал подтверждение (бот-чек/авторизация). "
+                                        "До конца сеанса запросы будут идти сразу с куками." + Style.RESET_ALL)
                 log_debug(f"get_video_info: без куков не вышло, повторяем с куками: {str(e)[:200]}")
 
     return _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser)
