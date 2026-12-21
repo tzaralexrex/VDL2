@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import state
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_TG, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
-from .cookies import get_cookies_for_platform
+from .cookies import CookieAuthFatalError, get_cookies_for_platform
 from .deps import DownloadError, Fore, Style, yt_dlp
 from .downloader import download_video, fallback_download
 from .ffmpeg_utils import detect_ffmpeg_path
@@ -620,6 +620,14 @@ def main():
                     log_debug("Загрузка прервана пользователем (KeyboardInterrupt) в плейлисте.")
                     return
                 except DownloadError as e:
+                    if isinstance(e, CookieAuthFatalError):
+                        # Бот-чек/просроченные куки - гейт сессии/IP: все
+                        # остальные видео упадут так же. Останавливаем пакет
+                        # с подсказкой вместо перебора (репорт 2026-12-21).
+                        print(f"\n{Fore.RED}{e}{Style.RESET_ALL}")
+                        print(Fore.YELLOW + "Обработка плейлиста остановлена: без рабочих кук оставшиеся видео тоже не скачаются." + Style.RESET_ALL)
+                        log_debug(f"Обработка плейлиста остановлена (CookieAuthFatalError) на видео {idx}")
+                        return
                     if is_video_unavailable_error(e):
                         print(Fore.YELLOW + f"Видео {idx} ещё недоступно (премьера/скрыто/удалено). Пропуск." + Style.RESET_ALL)
                         log_debug(f"Видео {idx} недоступно: {e}")
@@ -650,6 +658,13 @@ def main():
                         chapters = entry_info.get("chapters")
                         has_chapters = isinstance(chapters, list) and len(chapters) > 0
                     except DownloadError as e:
+                        if isinstance(e, CookieAuthFatalError):
+                            # Бот-чек/просроченные куки - гейт сессии/IP:
+                            # останавливаем пакет с подсказкой, а не перебираем.
+                            print(f"\n{Fore.RED}{e}{Style.RESET_ALL}")
+                            print(Fore.YELLOW + "Обработка плейлиста остановлена: без рабочих кук оставшиеся видео тоже не скачаются." + Style.RESET_ALL)
+                            log_debug(f"Обработка плейлиста остановлена (CookieAuthFatalError) на видео {idx}")
+                            return
                         if is_video_unavailable_error(e):
                             print(Fore.YELLOW + f"Видео {idx} ещё недоступно (премьера/скрыто/удалено). Пропуск." + Style.RESET_ALL)
                             log_debug(f"Видео {idx} недоступно: {e}")
@@ -792,6 +807,11 @@ def main():
                 
                     return
                 except DownloadError as e:
+                    if isinstance(e, CookieAuthFatalError):
+                        print(f"\n{Fore.RED}{e}{Style.RESET_ALL}")
+                        print(Fore.YELLOW + "Обработка плейлиста остановлена: без рабочих кук оставшиеся видео тоже не скачаются." + Style.RESET_ALL)
+                        log_debug(f"Обработка плейлиста остановлена (CookieAuthFatalError) на видео {idx}")
+                        return
                     print(f"\n{Fore.RED}Ошибка загрузки видео {idx}: {e}{Style.RESET_ALL}")
                 except Exception as e:
                     print(f"\n{Fore.RED}Непредвидённая ошибка при скачивании видео {idx}: {e}{Style.RESET_ALL}")

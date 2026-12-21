@@ -21,15 +21,52 @@ def _is_appbound_error(msg: str) -> bool:
             or 'appbound' in msg)
 
 
+class CookieAuthFatalError(DownloadError):
+    """Авторизация обязательна, а рабочие куки автоматически получить не удалось.
+
+    Наследует DownloadError, чтобы существующие обработчики не считали ошибку
+    «непредвиденной», но отличается от обычных ошибок загрузки: бот-чек
+    YouTube привязан к сессии/IP, поэтому оставшиеся видео пакета упадут так
+    же. Получив её, цикл плейлиста должен остановиться с подсказкой, а не
+    «пропускать» каждое видео по кругу (репорт пользователя 2026-12-21:
+    просроченные куки Firefox давали три одинаковых отказа подряд).
+    """
+
+
+def _is_auth_reason(reason: str) -> bool:
+    """True, если отказ проверки кук похож на требование авторизации/бот-чек
+    (а не на сетевой сбой: тогда куки ни при чём и остановка не нужна)."""
+    t = (reason or "").lower()
+    return any(x in t for x in (
+        "bot", "sign in", "login", "log in", "unauthorized",
+        "403", "private", "members", "age",
+    ))
+
+
+def _manual_export_hint(platform: str, cookie_file: str) -> str:
+    """Единый текст подсказки о ручном экспорте кук."""
+    return (
+        f"Как получить куки вручную:\n"
+        f"  1) Установите расширение «Get cookies.txt LOCALLY» (Chrome/Edge/Firefox);\n"
+        f"  2) Залогиньтесь на {platform.capitalize()} в этом браузере и экспортируйте куки\n"
+        f"     в формате Netscape (файл .txt);\n"
+        f"  3) Сохраните файл как {cookie_file} в папку скрипта (рядом с vdl.py)\n"
+        f"     и запустите скачивание снова - файл будет проверен и использован."
+    )
+
+
 def _strip_ansi(text: str) -> str:
     """Убирает ANSI-управляющие последовательности (цветовые коды сообщений yt-dlp)."""
     return re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text or '')
 
 
-def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) -> bool:
+def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None,
+                         return_reason: bool = False):
     """
     Проверяет, «жив» ли куки-файл по реальной ссылке (например, на видео).
     Если test_url не задан, используется главная страница платформы.
+    return_reason=True: возвращает (bool, причина_отказа|None) - нужно,
+    чтобы отличить просроченную авторизацию от сетевого сбоя.
     Поддержка: Windows, MacOS, Linux.
     """
     # --- Быстрая проверка формата: JSON-экспорты yt-dlp не читает ---
@@ -40,7 +77,7 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) 
             print(Fore.RED + f"Файл {cookie_path} сохранён в формате JSON - yt-dlp читает только Netscape-формат. "
                   "Экспортируйте куки расширением «Get cookies.txt LOCALLY»." + Style.RESET_ALL)
             log_debug(f"cookie_file_is_valid: {cookie_path} - JSON вместо Netscape, yt-dlp не проверялся.")
-            return False
+            return (False, "файл в формате JSON вместо Netscape") if return_reason else False
     except OSError:
         pass
     if not test_url:
@@ -64,7 +101,7 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) 
                   "(YouTube не всегда отдаёт потоки залогиненной сессии без PO-токена; "
                   "при скачивании yt-dlp попробует другие клиенты)." + Style.RESET_ALL)
             log_debug("cookie_file_is_valid: извлечение с куками прошло, но список форматов пуст.")
-        return True
+        return (True, None) if return_reason else True
     except DownloadError as e:
         # Показываем реальную причину отказа - без неё «не прошёл проверку» неинформативно
         reason = _strip_ansi(str(e).strip())
@@ -72,11 +109,11 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None) 
             reason = reason[:300] + '…'
         print(Fore.YELLOW + f"    Куки отклонены, причина: {reason}" + Style.RESET_ALL)
         log_debug(f"cookie_file_is_valid: куки отклонены: {reason}")
-        return False
-    except Exception:
+        return (False, reason) if return_reason else False
+    except Exception as e:
         print(Fore.YELLOW + "    Куки не проверены из-за непредвиденной ошибки (подробности в debug.log)." + Style.RESET_ALL)
         log_debug(f"cookie_file_is_valid: непредвиденная ошибка:\n{traceback.format_exc()}")
-        return False
+        return (False, str(e)) if return_reason else False
 
 def save_cookies_to_netscape_file(cj: http.cookiejar.CookieJar, filename: str):
     """
@@ -104,10 +141,16 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
     """
     Пытается получить куки: сначала из файла, затем из браузера.
     Возвращает путь к файлу куков, если куки успешно получены/загружены, иначе None.
+    Свежие куки из браузера сразу валидируются: в браузере может остаться та же
+    просроченная сессия. Если рабочие куки не получены, но авторизация уже
+    требовалась (старый файл/свежие куки отклонены по авторизационной причине),
+    поднимается CookieAuthFatalError - вызывающий должен остановить пакетную
+    обработку с подсказкой, а не перебирать видео с заведомо нерабочими куками.
     Safari на MacOS не поддерживается.
     Поддержка: Windows, MacOS, Linux.
     """
     # 1. Попытка загрузить куки из существующего файла
+    need_auth = False    # авторизация уже требовалась и провалилась
     if Path(cookie_file).exists():
         if not force_browser:
             print(Fore.CYAN + f"Проверка валидности куки-файла {cookie_file} для {platform.capitalize()}..." + Style.RESET_ALL)
@@ -115,14 +158,18 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
             test_url = url
             log_debug(f"[LOG] Проверка куки-файла: {cookie_file} для платформы {platform} по ссылке {test_url}")
             # Проверяем валидность куки-файла
-            if cookie_file_is_valid(platform, cookie_file, test_url=test_url):
+            ok, reason = cookie_file_is_valid(platform, cookie_file, test_url=test_url,
+                                              return_reason=True)
+            if ok:
                 print(Fore.CYAN + f"Куки-файл {cookie_file} валиден, используем для {platform.capitalize()}." + Style.RESET_ALL)
                 log_debug(f"Файл куков '{cookie_file}' существует и прошёл проверку. Используем его.")
                 return str(Path(cookie_file).resolve())
-            else:
-                # Если файл найден, но невалиден — пробуем получить свежие куки из браузера
-                print(f"[!] Файл {cookie_file} найден, но авторизация не удалась. Пробуем свежие куки из браузера…")
-                log_debug(f"Файл {cookie_file} найден, но не прошёл проверку. Переходим к извлечению из браузера.")
+            # Если файл найден, но невалиден — пробуем получить свежие куки из браузера
+            need_auth = _is_auth_reason(reason)
+            print(f"[!] Файл {cookie_file} найден, но авторизация не удалась. Пробуем свежие куки из браузера…")
+            log_debug(f"Файл {cookie_file} найден, но не прошёл проверку "
+                      f"(причина: {reason}). Переходим к извлечению из браузера, "
+                      f"авторизация обязательна: {need_auth}")
     else:
         # Если файла нет — сразу переходим к извлечению из браузера
         print(Fore.CYAN + f"Принудительный режим: пропускаем проверку и извлекаем куки из браузера." + Style.RESET_ALL)
@@ -181,12 +228,26 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
             if extracted_cj:
                 print(Fore.GREEN + f"Куки для {platform.capitalize()} успешно получены из {browser.capitalize()}." + Style.RESET_ALL)
                 log_debug(f"Куки для {platform.capitalize()} успешно получены из {browser.capitalize()}.")
-                if save_cookies_to_netscape_file(extracted_cj, cookie_file):
-                    return str(Path(cookie_file).resolve())
-                else:
-                    print(Fore.RED + "Не удалось сохранить извлеченные куки в файл. Продолжаем без них." + Style.RESET_ALL)
+                if not save_cookies_to_netscape_file(extracted_cj, cookie_file):
+                    print(Fore.RED + "Не удалось сохранить извлеченные куки в файл. Пробуем следующий браузер…" + Style.RESET_ALL)
                     log_debug("Не удалось сохранить извлеченные куки в файл.")
-                    return None
+                    continue
+                saved_path = str(Path(cookie_file).resolve())
+                # --- Валидация свежих кук (репорт пользователя 2026-12-21) ---
+                # В браузере могла остаться та же просроченная сессия, что и в
+                # старом файле. Раньше свежий файл возвращался без проверки, и
+                # весь плейлист потом падал на бот-чеке с нерабочими куками.
+                print(Fore.CYAN + f"Проверка свежих кук из {browser.capitalize()}..." + Style.RESET_ALL)
+                ok, reason = cookie_file_is_valid(platform, cookie_file, test_url=url,
+                                                  return_reason=True)
+                if ok:
+                    log_debug("Свежие куки прошли проверку, используем их.")
+                    return saved_path
+                print(Fore.YELLOW + f"    Свежие куки из {browser.capitalize()} не прошли проверку." + Style.RESET_ALL)
+                log_debug(f"Свежие куки из {browser} отклонены: {reason}")
+                if _is_auth_reason(reason):
+                    need_auth = True   # сессия браузера просрочена — переходим к подсказке
+                continue               # пробуем следующий браузер, если он есть
 
         except BrowserCookieError as e:
             # Ошибка специфична для browser_cookie3 — выводим причину
@@ -202,17 +263,21 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
             print(Fore.RED + f"Произошла непредвиденная ошибка при попытке получить куки из {browser} для {platform.capitalize()}: {e}" + Style.RESET_ALL)
             log_debug(f"Общая ошибка при получении куков из {browser} для {platform.capitalize()}:\n{traceback.format_exc()}")
 
-    # Если не удалось получить куки ни одним способом — даём понятную инструкцию
+    # Ни один источник не дал рабочих кук.
+    if need_auth:
+        # Авторизация обязательна (старый файл уже не прошёл проверку по
+        # авторизационной причине и/или свежие куки браузера отклонены тем же
+        # образом): продолжать бессмысленно, каждое видео упадёт на бот-чеке.
+        # Останавливаемся с подсказкой — исключение прерывает пакетную обработку.
+        hint = _manual_export_hint(platform, cookie_file)
+        log_debug(f"Рабочие куки не получены, авторизация обязательна. Остановка.\n{hint}")
+        raise CookieAuthFatalError(
+            f"Видео требует авторизации, а рабочие куки автоматически получить не удалось.\n{hint}")
     if skipped_hint:
         print(Fore.YELLOW + skipped_hint + Style.RESET_ALL)
     print(Fore.YELLOW +
           f"Не удалось автоматически получить куки для {platform.capitalize()}.\n"
-          f"Как получить их вручную:\n"
-          f"  1) Установите расширение «Get cookies.txt LOCALLY» (Chrome/Edge/Firefox);\n"
-          f"  2) Залогиньтесь на {platform.capitalize()} в этом браузере и экспортируйте куки\n"
-          f"     в формате Netscape (файл .txt);\n"
-          f"  3) Сохраните файл как {cookie_file} в папку скрипта (рядом с vdl.py)\n"
-          f"     и запустите скачивание снова - файл будет проверен и использован."
+          + _manual_export_hint(platform, cookie_file)
           + Style.RESET_ALL)
     log_debug(f"Автоматическое получение куков для {platform.capitalize()} не удалось.")
     return None

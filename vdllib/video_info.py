@@ -9,6 +9,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from .config import COOKIES_GOOGLE, COOKIES_VK, COOKIES_YT, MAX_RETRIES, YOUTUBE_LANG
+from .cookies import CookieAuthFatalError, _manual_export_hint
 from .deps import DownloadError, Fore, Style, add_js_runtime, yt_dlp
 from .logger import log_debug
 
@@ -36,6 +37,17 @@ def _needs_cookies(err_text):
         "requested format is not available", "only images are available",
         "403", "unauthorized",
     ))
+
+
+def _is_botcheck_error(err_text):
+    """Бот-чек «Sign in to confirm you're not a bot» — гейт сессии/IP, а не
+    конкретного видео: с ним упадут и все остальные видео пакета. Отличаем его
+    от private/members-ограничений отдельного видео (те не повод останавливать
+    плейлист)."""
+    t = str(err_text).lower()
+    return ("confirm you're not a bot" in t
+            or "sign in to confirm" in t
+            or "use --cookies" in t)
 
 
 # Флаг сеанса: на YouTube без куков уже поймали бот-чек / требование авторизации.
@@ -71,13 +83,16 @@ def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None
     if platform == "youtube" and (cookie_file_path or cookiesfrombrowser):
         # Попытка без куков: публичные видео так и качаются. Если недавно для
         # этого URL куки уже понадобились (маркер в кэше) или в этом сеансе
-        # уже был бот-чек - сразу с куками.
+        # уже был бот-чек - сразу с куками. cookiesfrombrowser передаётся,
+        # только когда попытки без кук уже провалились (safe_get_video_info),
+        # поэтому безкуковый проб не повторяем - иначе он дублировал заведомо
+        # провальный запрос перед каждым браузером.
         flat = True if ("list=" in url or "/playlist" in url) else None
         nc_key = (url, platform, None, None, flat)
         neg = _INFO_CACHE.get(nc_key)
         neg_recent = (neg is not None and (time.time() - neg[0]) < _INFO_CACHE_TTL
                       and isinstance(neg[1], dict) and neg[1].get('__needs_cookies__'))
-        if not (_YT_NEEDS_COOKIES or neg_recent):
+        if not (cookiesfrombrowser or _YT_NEEDS_COOKIES or neg_recent):
             try:
                 return _get_video_info_uncached(url, platform, None, None)
             except DownloadError as e:
@@ -88,7 +103,17 @@ def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None
                     _YT_NEEDS_COOKIES = True
                     print(Fore.YELLOW + "YouTube потребовал подтверждение (бот-чек/авторизация). "
                                         "До конца сеанса запросы будут идти сразу с куками." + Style.RESET_ALL)
-                log_debug(f"get_video_info: без куков не вышло, повторяем с куками: {str(e)[:200]}")
+                log_debug(f"get_video_info: без куков не вышло: {str(e)[:200]}")
+                # Повтор сразу с куками, если файл известен (вход в функцию был
+                # без кук, поэтому авто-подключение сверху не сработало).
+                # Без кук повторять бессмысленно: тот же запрос уже провалился,
+                # а выбор источников кук - работа safe_get_video_info (раньше
+                # сюда приходил повторный запрос вообще без кук и дублировал
+                # провал).
+                retry_cookie = cookie_file_path or (COOKIES_YT if Path(COOKIES_YT).is_file() else None)
+                if retry_cookie or cookiesfrombrowser:
+                    return _get_video_info_uncached(url, platform, retry_cookie, cookiesfrombrowser)
+                raise
 
     return _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser)
 
@@ -206,14 +231,26 @@ def safe_get_video_info(url: str, platform: str, cookie_file_to_use=None):
             need_login = any(x in err_l for x in ("login", "403", "private", "sign in", "unauthorized"))
             if not need_login:
                 raise
-        # Требуется авторизация: cookiesfrombrowser, затем понятная подсказка
+        # Требуется авторизация: cookiesfrombrowser, затем понятная подсказка.
+        # ВАЖНО: yt-dlp ждёт КОРТЕЖ (browser_name, profile, keyring, container);
+        # строка "chrome" распаковывается посимвольно и yt-dlp падал с
+        # "_parse_browser_specification() takes from 1 to 4 positional
+        # arguments but 6 were given" (репорт пользователя 2026-12-21).
+        last_err = None
         for browser in ("chrome", "firefox"):
             try:
-                log_debug(f"safe_get_video_info: Пробуем cookiesfrombrowser: {browser}")
-                return get_video_info(url, platform, cookiesfrombrowser=browser)
+                log_debug(f"safe_get_video_info: Пробуем cookiesfrombrowser: ({browser},)")
+                return get_video_info(url, platform, cookiesfrombrowser=(browser,))
             except DownloadError as err2:
-                log_debug(f"safe_get_video_info: cookiesfrombrowser {browser} не сработал: {err2}")
+                log_debug(f"safe_get_video_info: cookiesfrombrowser ({browser},) не сработал: {err2}")
+                last_err = err2
                 continue
+        if _is_botcheck_error(last_err):
+            # Бот-чек - гейт сессии/IP: каждое оставшееся видео упадёт так же.
+            # Прерываем пакетную обработку с подсказкой вместо «пропуска».
+            raise CookieAuthFatalError(
+                "Видео требует авторизации, а рабочие куки автоматически получить не удалось.\n"
+                + _manual_export_hint("youtube", COOKIES_YT))
         print(f"\nВидео требует авторизации, а получить рабочие куки автоматически не удалось.\n"
               f"Сохраните куки в файл {COOKIES_YT} (Netscape-формат, рядом со скриптом) и повторите.\n")
         raise DownloadError("Видео требует авторизации, а получить рабочие куки автоматически не удалось. Пропуск.")
@@ -229,13 +266,20 @@ def safe_get_video_info(url: str, platform: str, cookie_file_to_use=None):
             if not need_login:
                 raise
             # Если требуется авторизация, пробуем cookiesfrombrowser
+            # (кортеж, а не строка - см. комментарий выше)
+            last_err = None
             for browser in ("chrome", "firefox"):
                 try:
-                    log_debug(f"safe_get_video_info: Пробуем cookiesfrombrowser: {browser}")
-                    return get_video_info(url, platform, cookiesfrombrowser=browser)
+                    log_debug(f"safe_get_video_info: Пробуем cookiesfrombrowser: ({browser},)")
+                    return get_video_info(url, platform, cookiesfrombrowser=(browser,))
                 except DownloadError as err2:
-                    log_debug(f"safe_get_video_info: cookiesfrombrowser {browser} не сработал: {err2}")
+                    log_debug(f"safe_get_video_info: cookiesfrombrowser ({browser},) не сработал: {err2}")
+                    last_err = err2
                     continue
+            if _is_botcheck_error(last_err):
+                raise CookieAuthFatalError(
+                    "Видео требует авторизации, а рабочие куки автоматически получить не удалось.\n"
+                    + _manual_export_hint("youtube", cookie_file_to_use))
             print(f"\nВидео требует авторизации, а получить рабочие куки автоматически не удалось.\n"
                   f"Сохраните их вручную и положите файл сюда: {cookie_file_to_use}\n")
             raise DownloadError("Видео требует авторизации, а получить рабочие куки автоматически не удалось. Пропуск.")
