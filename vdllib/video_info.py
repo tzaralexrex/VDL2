@@ -98,15 +98,23 @@ def _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser
     ydl_opts = {'quiet': True, 'skip_download': True}
     if platform == "youtube" and ("list=" in url or "/playlist" in url):
         ydl_opts['extract_flat'] = True
-    if platform == "youtube":
-        # Язык метаданных YouTube = язык интерфейса приложения (config.YOUTUBE_LANG).
-        # Browse-ответ плейлиста отдаёт названия в языке запроса: по умолчанию
-        # yt-dlp шлёт hl=en, и русские видео получали в меню и файле-списке
-        # англо-автопереведённые и обрезанные названия (журнал 2026-12-21 22:28),
-        # тогда как полное извлечение видео всегда даёт оригинальное название
-        # из playerResponse. Понижения качества/бот-чеков это не касается.
+    if platform == "youtube" and ydl_opts.get('extract_flat'):
+        # Язык метаданных YouTube = язык интерфейса приложения (config.YOUTUBE_LANG)
+        # ТОЛЬКО для flat-извлечения плейлистов: browse-ответ вкладки отдаёт
+        # названия в языке запроса, по умолчанию yt-dlp шлёт hl=en, и русские
+        # видео получали в меню и файле-списке англо-автопереведённые и
+        # обрезанные названия (журнал 2026-12-21 22:28). Полное извлечение
+        # видео язык не меняет: оригинальное название и так берётся из
+        # playerResponse, а вот displayName аудиодорожек при hl=ru
+        # локализуется («Оригинал» вместо 'Original'), из-за чего yt-dlp
+        # перестаёт распознавать оригинал по латинскому 'original' и метки
+        # «оригинал/перевод» в меню форматов сдвигаются (репорт пользователя:
+        # «оригиналом» оставались только HLS-дорожки 233/234 с неизвестным
+        # битрейтом). no_warnings убирает одноразовое «Preferring "ru"
+        # translated fields» из консоли; реальные проблемы приходят как ошибки.
         ydl_opts['extractor_args'] = {'youtube': {'lang': [YOUTUBE_LANG]}}
-        log_debug(f"get_video_info: язык метаданных YouTube: {YOUTUBE_LANG}")
+        ydl_opts['no_warnings'] = True
+        log_debug(f"get_video_info: язык метаданных YouTube (flat): {YOUTUBE_LANG}")
     if cookie_file_path:
         ydl_opts['cookiefile'] = cookie_file_path
         log_debug(f"get_video_info: Используем cookiefile: {cookie_file_path}")

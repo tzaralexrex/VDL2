@@ -74,9 +74,13 @@ def _same_base_variants(all_formats, chosen):
 #   language             - код языка дорожки (например 'ru', 'en-US')
 #   language_preference  - 10 = оригинал, 5 = региональный default (обычно автоперевод),
 #                          -10 = аудиоописание, -1 = прочий перевод
-#   format_note          - displayName дорожки + суффиксы '(original)'/'(default)'
-# Маркировка включается только если в списке найден оригинал: без такого якоря
-# отличить перевод от оригинала нельзя (обычные сайты без мультидорожек).
+#   format_note          - 'Original'/'(original)' у HLS-дорожек (из EXT-X-MEDIA
+#                          мастер-манифеста, всегда по-английски) и у DASH-дорожек,
+#                          когда displayName в playerResponse латинский
+# Язык оригинала берётся у дорожек с меткой original; остальные дорожки того же
+# языка тоже считаются оригиналом (см. classify_audio_tracks). Маркировка
+# включается только если в списке найден такой якорь: без него отличить перевод
+# от оригинала нельзя (обычные сайты без мультидорожек).
 ORIGINAL_LANG_PREFERENCE = 10
 _AUDIO_KIND_RANK = {"orig": 0, None: 1, "dub": 2, "desc": 3}
 
@@ -98,10 +102,26 @@ def _audio_kind(f):
 
 
 def classify_audio_tracks(audio_formats):
-    """Возвращает {format_id: тип} дорожек; {} если оригинал не найден."""
+    """Возвращает {format_id: тип} дорожек; {} если оригинал не найден.
+
+    Распространяет язык оригинала: DASH-копии той же дорожки в других
+    битрейтах/контейнерах имеют тот же language, но yt-dlp ставит им
+    language_preference=10 только если displayName в playerResponse латинский.
+    При локализованном запросе (hl=ru) displayName «Оригинал» латинскую
+    проверку проваливает, и 'orig' остаются лишь HLS-дорожки 233/234 с
+    неизвестным битрейтом - тогда дефолт предлагал худшую дорожку вместо
+    140/251 с известным abr. Язык якоря чинит метки у всей семьи дорожек.
+    Аудиоописания ('desc') не повышаются: они бывают и на языке оригинала.
+    """
     kinds = {f.get("format_id"): _audio_kind(f) for f in audio_formats}
     if "orig" not in kinds.values():
         return {}
+    orig_langs = {f.get("language") for f in audio_formats
+                  if kinds.get(f.get("format_id")) == "orig" and f.get("language")}
+    for f in audio_formats:
+        fid = f.get("format_id")
+        if kinds.get(fid) == "dub" and f.get("language") in orig_langs:
+            kinds[fid] = "orig"
     return kinds
 
 
