@@ -3,6 +3,7 @@
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 444-688)
 
 import http.cookiejar
+import os
 import re
 import traceback
 from pathlib import Path
@@ -10,6 +11,168 @@ from pathlib import Path
 from . import state
 from .deps import BrowserCookieError, DownloadError, Fore, Style, add_js_runtime, browser_cookie3, yt_dlp
 from .logger import log_debug
+from .modes import APP_DIR, COOKIES_DIR, IS_PIP
+
+# --- Канонические имена куки-файлов по платформам (config.py) и токены для
+# распознавания платформы по имени файла. ---
+PLATFORM_FILE_KEYS = {
+    'youtube': 'yt',
+    'facebook': 'fb',
+    'vimeo': 'vi',
+    'rutube': 'rt',
+    'vk': 'vk',
+    'telegram': 'tg',
+}
+
+# Домены платформ для распознавания по СОДЕРЖИМОМУ netscape-файла:
+# проверяем поле «домен» каждой строки куков. google.com относим к YouTube -
+# авторизационные куки Google (cookies_google.txt) используются для YouTube.
+_PLATFORM_DOMAINS = [
+    ('youtube', ('youtube.com', 'youtu.be', 'google.com', 'google.ru')),
+    ('vk', ('vk.com', 'vk.ru', 'vkontakte.ru')),
+    ('facebook', ('facebook.com', 'fb.com', 'instagram.com')),
+    ('vimeo', ('vimeo.com',)),
+    ('rutube', ('rutube.ru',)),
+    ('telegram', ('t.me', 'telegram.me', 'telegram.org')),
+]
+
+# Токены имени файла (cookies_yt.txt -> ['cookies', 'yt']) для
+# распознавания платформы, когда внутри файла домены не распознаны.
+_PLATFORM_NAME_TOKENS = [
+    ('youtube', ('yt', 'youtube', 'google')),
+    ('vk', ('vk', 'vkontakte')),
+    ('facebook', ('fb', 'facebook', 'instagram')),
+    ('vimeo', ('vi', 'vimeo')),
+    ('rutube', ('rt', 'rutube')),
+    ('telegram', ('tg', 'telegram')),
+]
+
+
+def _detect_platform_by_content(path: Path):
+    """Платформа по доменам в netscape-файле куков, или None."""
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith('#') or '\t' not in line:
+                    continue
+                domain = line.split('\t', 1)[0].strip().lstrip('.').lower()
+                for platform, domains in _PLATFORM_DOMAINS:
+                    if any(domain == d or domain.endswith('.' + d) for d in domains):
+                        return platform
+    except OSError:
+        pass
+    return None
+
+
+def _detect_platform_by_name(path: Path):
+    """Платформа по токенам имени файла ('cookies_yt' -> youtube), или None."""
+    tokens = {t for t in re.split(r'[^a-z0-9]+', path.stem.lower()) if t}
+    for platform, names in _PLATFORM_NAME_TOKENS:
+        if tokens & set(names):
+            return platform
+    return None
+
+
+def _cookie_search_dirs():
+    """Папки универсального поиска кук (в порядке приоритета):
+    папка настроек rex.vdl (+ её подпапка cookies в pip-режиме), папка
+    скрипта (legacy), Загрузки/Документы/Рабочий стол пользователя и
+    каталоги из PATH - файлы из Загрузок и Документов тоже находятся
+    (репорт 2026-12-23)."""
+    dirs = [Path(APP_DIR)]
+    if COOKIES_DIR:
+        dirs.append(Path(COOKIES_DIR))
+    if not IS_PIP:
+        try:
+            dirs.append(Path(__file__).resolve().parent.parent)
+        except OSError:
+            pass
+    home = Path.home()
+    dirs.extend([home / 'Downloads', home / 'Documents', home / 'Desktop'])
+    for part in (os.environ.get('PATH') or '').split(os.pathsep):
+        p = Path(part)
+        if p.is_dir():
+            dirs.append(p)
+    seen, result = set(), []
+    for d in dirs:
+        try:
+            key = d.resolve()
+        except OSError:
+            continue
+        if key not in seen:
+            seen.add(key)
+            result.append(d)
+    return result
+
+
+# Кэш универсального поиска на сеанс (сброс - reset_discovery_cache())
+_discovery_cache = {}
+
+
+def reset_discovery_cache():
+    """Сбрасывает кэш универсального поиска кук (для тестов)."""
+    _discovery_cache.clear()
+
+
+def discover_cookie_files():
+    """
+    Универсальный поиск куки-файлов: во всех папках _cookie_search_dirs()
+    берём *.txt, в имени которых есть 'cookie' (без привязки к каноническому
+    имени), определяем платформу по содержимому (домены в netscape-файле),
+    при неудаче - по имени. Возвращает словарь {платформа: путь} первого
+    найденного файла каждой платформы; канонические имена (cookies_yt.txt и
+    т.п.) в одной папке имеют приоритет над произвольными.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    if _discovery_cache:
+        return dict(_discovery_cache)
+    found = {}  # платформа -> (dir_priority, is_canonical, path)
+    for priority, directory in enumerate(_cookie_search_dirs()):
+        try:
+            entries = list(directory.glob('*.txt'))
+        except OSError:
+            continue
+        for path in entries:
+            if 'cookie' not in path.stem.lower():
+                continue
+            platform = _detect_platform_by_content(path) or _detect_platform_by_name(path)
+            if not platform:
+                continue
+            canonical = path.stem.lower().startswith('cookies_')
+            rank = (priority, 0 if canonical else 1)
+            if platform not in found or rank < found[platform][0]:
+                found[platform] = (rank, path)
+    result = {platform: str(info[1]) for platform, info in found.items()}
+    _discovery_cache.update(result)
+    return dict(result)
+
+
+def resolve_cookie_file(platform: str, cookie_file: str) -> str:
+    """
+    Возвращает путь к куки-файлу платформы: канонический файл (как задан -
+    legacy-совместимость) или первый найденный универсальным поиском.
+    Если найден «неканонический» файл - печатает, откуда взят.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    if Path(cookie_file).exists():
+        return cookie_file
+    discovered = discover_cookie_files().get(platform)
+    if discovered:
+        print(Fore.CYAN + f"Куки для {platform.capitalize()} найдены универсальным поиском: {discovered}" + Style.RESET_ALL)
+        log_debug(f"resolve_cookie_file: {cookie_file} не найден, взят {discovered} (универсальный поиск)")
+        return discovered
+    return cookie_file
+
+
+def default_cookie_path(platform: str) -> str:
+    """Путь, куда сохраняются куки, полученные из браузера:
+    legacy - каноническое имя рядом со скриптом (как раньше, задаёт
+    вызывающий); pip - папка cookies внутри папки настроек rex.vdl,
+    чтобы не писать в текущую папку запуска."""
+    if IS_PIP and COOKIES_DIR:
+        return str(Path(COOKIES_DIR) / f"cookies_{PLATFORM_FILE_KEYS.get(platform, platform)}.txt")
+    return f"cookies_{PLATFORM_FILE_KEYS.get(platform, platform)}.txt"
 
 def _is_appbound_error(msg: str) -> bool:
     """True, если браузер не отдал куки из-за App-Bound Encryption (Chromium 127+)."""
@@ -44,13 +207,18 @@ def _is_auth_reason(reason: str) -> bool:
 
 
 def _manual_export_hint(platform: str, cookie_file: str) -> str:
-    """Единый текст подсказки о ручном экспорте кук."""
+    """Единый текст подсказки о ручном экспорте кук (папка зависит от режима:
+    legacy - рядом со скриптом, pip - папка настроек rex.vdl)."""
+    if IS_PIP:
+        folder_line = f"     в папку настроек rex.vdl (или Загрузки/Документы - файл найдётся поиском):\n     {cookie_file}"
+    else:
+        folder_line = f"     в папку скрипта (рядом с vdl.py):\n     {cookie_file}"
     return (
         f"Как получить куки вручную:\n"
         f"  1) Установите расширение «Get cookies.txt LOCALLY» (Chrome/Edge/Firefox);\n"
         f"  2) Залогиньтесь на {platform.capitalize()} в этом браузере и экспортируйте куки\n"
         f"     в формате Netscape (файл .txt);\n"
-        f"  3) Сохраните файл как {cookie_file} в папку скрипта (рядом с vdl.py)\n"
+        f"  3) Сохраните файл как cookies_<платформа>.txt ({folder_line})\n"
         f"     и запустите скачивание снова - файл будет проверен и использован."
     )
 
@@ -123,6 +291,11 @@ def save_cookies_to_netscape_file(cj: http.cookiejar.CookieJar, filename: str):
     try:
         # Создаём объект MozillaCookieJar для сохранения в Netscape-формате
         mozilla_cj = http.cookiejar.MozillaCookieJar(filename)
+        # pip-режим: папка настроек может ещё не существовать
+        try:
+            Path(filename).parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
         # Перебираем куки и добавляем их в объект
         for cookie in cj:
             mozilla_cj.set_cookie(cookie)
@@ -149,6 +322,18 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
     Safari на MacOS не поддерживается.
     Поддержка: Windows, MacOS, Linux.
     """
+    # 0. Универсальный поиск: канонический файл, а если его нет - любой
+    # *.txt с "cookie" в имени из папок пользователя (Загрузки, Документы,
+    # Рабочий стол, папка настроек rex.vdl, PATH) с определением платформы
+    # по содержимому файла (репорт 2026-12-23: уйти от жёсткой привязки
+    # к именам и папке скрипта).
+    cookie_file = resolve_cookie_file(platform, cookie_file)
+    # В pip-режиме цель для СОХРАНЕНИЯ кук из браузера - папка настроек,
+    # а не текущая папка запуска (писать в произвольный каталог нельзя).
+    if IS_PIP and not Path(cookie_file).is_absolute():
+        cookie_file = default_cookie_path(platform)
+        log_debug(f"get_cookies_for_platform: pip-режим, цель сохранения кук: {cookie_file}")
+
     # 1. Попытка загрузить куки из существующего файла
     need_auth = False    # авторизация уже требовалась и провалилась
     if Path(cookie_file).exists():

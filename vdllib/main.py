@@ -10,18 +10,20 @@ import traceback
 from pathlib import Path
 
 from . import state
-from .config import COOKIES_FB, COOKIES_RT, COOKIES_TG, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
+from .config import COOKIES_FB, COOKIES_RT, COOKIES_TG, COOKIES_VI, COOKIES_VK, COOKIES_YT, DEBUG, MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
 from .cookies import CookieAuthFatalError, get_cookies_for_platform
 from .deps import DownloadError, Fore, Style, yt_dlp
 from .downloader import download_video, fallback_download
 from .ffmpeg_utils import detect_ffmpeg_path
 from .formats import choose_format, find_best_audio, find_best_video, find_by_format_id
 from .fs_utils import get_unique_filename, parse_selection
-from .logger import log_debug
+from .logger import log_debug, log_file_path
+from .modes import APP_NAME, RUN_MODE, app_version
 from .muxing import check_mkv_integrity, mux_mkv_with_subs_and_chapters, save_chapters_to_file
 from .output import ask_output_filename, ask_output_format, select_output_folder
 from .playlists import (collect_playlists, collect_user_choices_for_playlists, download_tasks,
                         has_nested_playlists, print_playlist_paginated, print_playlists_tree)
+from .settings import interactive_edit
 from .subtitles import ask_and_select_subtitles
 from .urlutils import (extract_platform_and_url, get_youtube_playlists_url,
                        is_youtube_channel_url, is_youtube_playlists_url)
@@ -38,6 +40,8 @@ def parse_args():
     parser.add_argument('--terminal', '-t', action='store_true', help='Все запросы только в терминале, без окон диалогов (для удалённой консоли)')
     parser.add_argument('--bestvideo', action='store_true', help='Использовать bestvideo')
     parser.add_argument('--bestaudio', action='store_true', help='Использовать bestaudio')
+    parser.add_argument('--settings', action='store_true', help='Настройки: pip-установка - интерактивный редактор (settings.json в папке настроек rex.vdl), legacy - подсказка, где править config.py')
+    parser.add_argument('--version', '-v', action='store_true', help='Показать версию и режим запуска')
     # Для совместимости с одиночным тире и без тире
     # Собираем все sys.argv, ищем вручную
     args, unknown = parser.parse_known_args()
@@ -47,7 +51,7 @@ def parse_args():
             if re.match(r'^https?://', arg):
                 args.url = arg
                 break
-    # Поддержка ключей без тире (например, auto, bestvideo, terminal)
+    # Поддержка ключей без тире (например, auto, bestvideo, terminal, settings, version)
     for arg in sys.argv[1:]:
         if arg.lower() == 'auto':
             args.auto = True
@@ -57,6 +61,10 @@ def parse_args():
             args.bestvideo = True
         if arg.lower() == 'bestaudio':
             args.bestaudio = True
+        if arg.lower() == 'settings':
+            args.settings = True
+        if arg.lower() == 'version':
+            args.version = True
     return args
 
 def main():
@@ -67,7 +75,30 @@ def main():
     """
 
     print(Fore.YELLOW + "Universal Video Downloader")
-   
+
+    args = parse_args()
+
+    # --- Ключ --version: версия и режим запуска ---
+    if getattr(args, 'version', False):
+        mode_text = 'pip-установка' if RUN_MODE == 'pip' else 'legacy (запуск из исходников)'
+        print(f"{APP_NAME} {app_version()} — режим: {mode_text}")
+        return
+
+    # --- Ключ --settings: интерактивный редактор настроек ---
+    if getattr(args, 'settings', False):
+        interactive_edit()
+        # Без ссылки редактор - самостоятельная операция: выходим
+        if not args.url:
+            return
+        print(Fore.CYAN + "Настройки применены, продолжаем со ссылкой из командной строки." + Style.RESET_ALL)
+
+    # Строка режима: откуда запущен пакет и куда пишется журнал отладки
+    # (репорт 2026-12-23: пользователь должен видеть путь журнала)
+    mode_text = 'pip-установка' if RUN_MODE == 'pip' else 'legacy (запуск из исходников)'
+    print(Fore.CYAN + f"Режим: {mode_text}, {APP_NAME} {app_version()}" + Style.RESET_ALL)
+    if DEBUG:
+        print(Fore.CYAN + f"Журнал отладки: {log_file_path().resolve()}" + Style.RESET_ALL)
+
     # Проверка наличия ffmpeg
     ffmpeg_path = detect_ffmpeg_path()
     if not ffmpeg_path:
@@ -82,7 +113,6 @@ def main():
         )
         sys.exit(1)
 
-    args = parse_args()
     auto_mode = args.auto
     raw_url = args.url
     # Терминальный режим: все запросы в консоли, без GUI-диалогов

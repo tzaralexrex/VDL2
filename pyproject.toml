@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+# Дистрибутив rex.vdl: ставится "pip install rex.vdl", консольные команды
+# vdl (загрузчик) и nys (нормализатор субтитров). Импортируемый пакет -
+# vdllib (не менялся с разбиения монолита).
+name = "rex.vdl"
+dynamic = ["version"]
+description = "Universal video downloader (yt-dlp wrapper): cookies auth, playlists, subtitles normalization, MKV integration"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "Alex Rex" },
+]
+keywords = ["video", "downloader", "yt-dlp", "subtitles", "playlists", "vk", "youtube"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Natural Language :: Russian",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video :: Capture",
+]
+# Зависимости ставит pip; сам пакет в pip-режиме их не устанавливает
+# и не проверяет (ветка автоустановки работает только в legacy).
+dependencies = [
+    "yt-dlp",
+    "browser_cookie3",
+    "colorama",
+    "psutil",
+    "ffmpeg-python",
+    "requests",
+    "packaging",
+]
+
+[project.urls]
+Homepage = "https://github.com/tzaralexrex/VDL2"
+Issues = "https://github.com/tzaralexrex/VDL2/issues"
+
+[project.scripts]
+vdl = "vdllib.main:main"
+nys = "nys:main"
+
+[project.optional-dependencies]
+dev = [
+    "build",
+    "twine",
+]
+
+[tool.setuptools]
+# nys.py - самостоятельный модуль верхнего уровня (точка входа nys).
+# ВАЖНО: vdl.py в wheel НЕ включается сознательно - он является маркером
+# legacy-режима (vdllib/modes.py: vdl.py рядом с пакетом = запуск из
+# исходников). Если его поставить в site-packages, pip-установка ошибочно
+# определит себя как legacy и включит автоустановку зависимостей.
+# Консольная команда vdl идёт через [project.scripts] -> vdllib.main:main.
+py-modules = ["nys"]
+packages = ["vdllib"]
+
+[tool.setuptools.dynamic]
+version = { attr = "vdllib.__version__" }

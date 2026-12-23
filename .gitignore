@@ -22,3 +22,9 @@ ffprobe.exe
 
 # последняя папка
 last_dir.txt
+
+# сборка дистрибутива rex.vdl (PyPI)
+dist/
+build/
+*.egg-info/
+

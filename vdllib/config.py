@@ -1,6 +1,24 @@
 # -*- coding: utf-8 -*-
 # Константы и настройки (перенос без изменений)
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 35-60)
+#
+# Два способа править настройки (см. vdllib/modes.py):
+#   legacy (запуск python vdl.py из исходников) - править значения ниже
+#     вручную, как раньше;
+#   pip (pip install rex.vdl) - файл ниже используется как значения по
+#     умолчанию, поверх них применяется settings.json в папке настроек
+#     rex.vdl (%APPDATA%\rex.vdl на Windows, ~/.config/rex.vdl на Linux/Mac);
+#     редактируется ключом "vdl --settings" (интерактивный редактор,
+#     vdllib/settings.py). В legacy settings.json не читается, чтобы у
+#     пользователя был ровно один источник настроек, как раньше.
+# LOG_DIR работает в обоих режимах: задаёт папку журнала debug.log
+# (пусто = как раньше: legacy - рядом со скриптом/в текущей папке,
+# pip - папка настроек rex.vdl).
+
+import json
+from pathlib import Path
+
+from .modes import APP_DIR, IS_PIP, SETTINGS_FILE
 
 
 
@@ -42,3 +60,65 @@ CHECK_VER = 1  # Проверять версии зависимостей (1) и
 # --- Настройки нормализации субтитров ---
 MIN_DISPLAY_MS = 200           # Минимальная длительность блока субтитров, ms
 INTER_CAPTION_GAP_MS = 0       # Межтитровый интервал, ms
+
+# --- Папка журнала отладки ---
+LOG_DIR = ''                   # Пусто = по умолчанию (см. шапку файла)
+
+# --- Ключи, которые разрешено переопределять из settings.json (pip-режим).
+# CHECK_VER не входит: в pip-режиме ветка автообновления зависимостей не
+# запускается вовсе (это работа pip), проверять нечего. ---
+EDITABLE_SETTINGS = (
+    'DEBUG', 'DEBUG_APPEND', 'DEBUG_FILE', 'LOG_DIR', 'InitialDir',
+    'PAGE_SIZE', 'PAGE_TIMEOUT', 'MAX_RETRIES', 'YOUTUBE_LANG',
+    'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS',
+)
+_INT_SETTINGS = {
+    'DEBUG', 'DEBUG_APPEND', 'PAGE_SIZE', 'PAGE_TIMEOUT',
+    'MAX_RETRIES', 'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS',
+}
+
+
+def apply_settings_file(path=SETTINGS_FILE):
+    """
+    Читает settings.json и накладывает разрешённые значения на константы
+    модуля (в pip-режиме выполняется при первом импорте config). Возвращает
+    список применённых ключей. Ошибки чтения не роняют запуск - настройки
+    просто не применяются, причина пишется в stdout.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as e:
+        print(f"[!] Не удалось прочитать настройки {path}: {e} - используются значения по умолчанию.")
+        return []
+    if not isinstance(data, dict):
+        print(f"[!] Файл настроек {path} не содержит объект {{...}} - используются значения по умолчанию.")
+        return []
+    applied = []
+    for key, value in data.items():
+        if key not in EDITABLE_SETTINGS:
+            continue  # неизвестные/служебные ключи молча пропускаем
+        if key in _INT_SETTINGS:
+            if isinstance(value, bool) or not isinstance(value, int):
+                print(f"[!] Настройка {key} должна быть целым числом - значение {value!r} пропущено.")
+                continue
+        elif isinstance(value, (dict, list)):
+            print(f"[!] Настройка {key} должна быть строкой или числом - значение {value!r} пропущено.")
+            continue
+        globals()[key] = value
+        applied.append(key)
+    return applied
+
+
+# --- В pip-режиме применяем settings.json сразу при импорте config: модуль
+# импортируется раньше всех остальных, поэтому переопределения видны всем
+# (в том числе модулям, импортирующим константы "по значению"). ---
+if IS_PIP:
+    _APPLIED = apply_settings_file()
+    if not LOG_DIR:
+        LOG_DIR = str(APP_DIR)
+else:
+    _APPLIED = []

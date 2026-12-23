@@ -1,6 +1,15 @@
 # -*- coding: utf-8 -*-
 # Автоустановка и импорт сторонних зависимостей, init colorama
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 92-227)
+#
+# Два пути загрузки зависимостей (vdllib/modes.py):
+#   legacy - как раньше: import_or_update сам устанавливает недостающие
+#     модули через pip и проверяет актуальность версий по PyPI
+#     (CHECK_VER/force_check);
+#   pip (pip install rex.vdl) - зависимости поставлены pip вместе с пакетом
+#     и обновляются вместе с ним ("pip install -U rex.vdl"), поэтому
+#     автоустановка и сетевые проверки версий не выполняются: модуль просто
+#     импортируется, а при отсутствии печатается подсказка по переустановке.
 
 import importlib
 import os
@@ -10,6 +19,7 @@ import sys
 
 from .config import CHECK_VER
 from .logger import log_debug
+from .modes import APP_NAME, RUN_MODE
 
 # --- Импорт функций для получения версии пакета (совместимость с Python <3.8) ---
 try:
@@ -96,14 +106,43 @@ def import_or_update(module_name, pypi_name=None, min_version=None, force_check=
         subprocess.check_call([sys.executable, "-m", "pip", "install", pypi_name])
         return importlib.import_module(module_name)
 
-# --- Импорт сторонних модулей с автоматической установкой/обновлением ---
-yt_dlp = import_or_update('yt_dlp', force_check=True)
-browser_cookie3 = import_or_update('browser_cookie3')
-colorama = import_or_update('colorama')
-psutil = import_or_update('psutil')
-# curl_cffi = import_or_update('curl_cffi')
-# pyppeteer = import_or_update('pyppeteer')
-ffmpeg = import_or_update('ffmpeg', 'ffmpeg-python')
+def import_required(module_name, pypi_name=None):
+    """
+    pip-режим: просто импортирует модуль; при отсутствии печатает подсказку
+    по переустановке пакета и завершает работу. Никаких установок и сетевых
+    проверок - за состав и свежесть зависимостей отвечает pip.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    pypi_name = pypi_name or module_name
+    try:
+        return importlib.import_module(module_name)
+    except ImportError:
+        log_debug(f"import_required: ImportError: {module_name} ({pypi_name}) не найден (pip-режим)")
+        print(
+            f"\n[!] Необходимый модуль {pypi_name} не найден - установка rex.vdl повреждена.\n"
+            f"    Переустановите пакет командой:\n"
+            f"    pip install --force-reinstall {APP_NAME}\n"
+            f"    (или установите модуль отдельно: pip install {pypi_name})\n"
+            f"Работа невозможна."
+        )
+        sys.exit(1)
+
+
+# --- Импорт сторонних модулей: pip-режим - без проверок, legacy - с автоустановкой ---
+if RUN_MODE == 'pip':
+    yt_dlp = import_required('yt_dlp')
+    browser_cookie3 = import_required('browser_cookie3')
+    colorama = import_required('colorama')
+    psutil = import_required('psutil')
+    ffmpeg = import_required('ffmpeg', 'ffmpeg-python')
+else:
+    yt_dlp = import_or_update('yt_dlp', force_check=True)
+    browser_cookie3 = import_or_update('browser_cookie3')
+    colorama = import_or_update('colorama')
+    psutil = import_or_update('psutil')
+    # curl_cffi = import_or_update('curl_cffi')
+    # pyppeteer = import_or_update('pyppeteer')
+    ffmpeg = import_or_update('ffmpeg', 'ffmpeg-python')
 
 from yt_dlp.utils import DownloadError
 from browser_cookie3 import BrowserCookieError

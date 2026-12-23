@@ -12,6 +12,7 @@ from . import state
 from .config import InitialDir, LAST_DIR_FILE
 from .deps import Fore, Style
 from .logger import log_debug
+from .modes import TECH_DIR
 
 # ctypes нужен для центрирования окна tkinter на Windows
 if state.system == "windows":
@@ -25,8 +26,11 @@ except ImportError:
     filedialog = None
 
 def _last_dir_path():
-    """Путь к файлу-памятке последней папки (рядом со скриптом)."""
-    return Path(sys.argv[0]).resolve().parent / LAST_DIR_FILE
+    """Путь к файлу-памятке последней папки: рядом со скриптом (legacy,
+    как раньше) или в папке настроек rex.vdl (pip - рядом со скриптом лежит
+    site-packages, писать туда нельзя). Файл чисто технический, для передачи
+    папки между сеансами."""
+    return Path(TECH_DIR) / LAST_DIR_FILE
 
 def _read_last_dir():
     """

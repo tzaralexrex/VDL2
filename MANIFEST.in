@@ -1,0 +1,5 @@
+# Исходники дистрибутива rex.vdl
+include README.md
+include LICENSE
+include pyproject.toml
+include vdl.py nys.py
