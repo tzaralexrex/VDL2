@@ -40,7 +40,7 @@ def parse_args():
     parser.add_argument('--terminal', '-t', action='store_true', help='Все запросы только в терминале, без окон диалогов (для удалённой консоли)')
     parser.add_argument('--bestvideo', action='store_true', help='Использовать bestvideo')
     parser.add_argument('--bestaudio', action='store_true', help='Использовать bestaudio')
-    parser.add_argument('--settings', action='store_true', help='Настройки: pip-установка - интерактивный редактор (settings.json в папке настроек rex.vdl), legacy - подсказка, где править config.py')
+    parser.add_argument('--settings', action='store_true', help='Интерактивный редактор настроек (settings.json в папке настроек rex.vdl; legacy - подсказка, где править config.py). Самостоятельная операция: после редактора скрипт завершается, ссылка в той же команде не используется')
     parser.add_argument('--version', '-v', action='store_true', help='Показать версию и режим запуска')
     # Для совместимости с одиночным тире и без тире
     # Собираем все sys.argv, ищем вручную
@@ -87,10 +87,12 @@ def main():
     # --- Ключ --settings: интерактивный редактор настроек ---
     if getattr(args, 'settings', False):
         interactive_edit()
-        # Без ссылки редактор - самостоятельная операция: выходим
-        if not args.url:
-            return
-        print(Fore.CYAN + "Настройки применены, продолжаем со ссылкой из командной строки." + Style.RESET_ALL)
+        # Редактор - самостоятельная операция: после него всегда выходим,
+        # НЕ продолжая в режим загрузки (репорт 2026-12-23: слово settings
+        # без тире argparse кладёт в позиционный url, и оно уходило дальше
+        # как «ссылка из командной строки»; ссылка в той же команде тоже
+        # игнорируется - настройки отдельная операция).
+        return
 
     # Строка режима: откуда запущен пакет и куда пишется журнал отладки
     # (репорт 2026-12-23: пользователь должен видеть путь журнала)

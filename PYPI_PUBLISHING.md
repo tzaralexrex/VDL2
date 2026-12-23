@@ -1,7 +1,7 @@
 # Инструкция: публикация VDL на PyPI (дистрибутив rex.vdl)
 
 Проект подготовлен к публикации: `pyproject.toml`, лицензия MIT, версия в
-`vdllib/__init__.py` (`__version__ = '1.0.0'`), entry points `vdl` и `nys`,
+`vdllib/__init__.py` (`__version__ = '1.0.1'`), entry points `vdl` и `nys`,
 зависимости объявлены, wheel собирается и проходит `twine check`. Ниже -
 полный цикл выпуска: от сборки до загрузки в PyPI и выпуска обновлений.
 
@@ -60,7 +60,7 @@ twine upload --repository testpypi dist/*
 python -m venv venv-test && venv-test/Scripts/activate   # Windows
 python -m venv venv-test && source venv-test/bin/activate  # Linux/Mac
 pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple rex.vdl
-vdl --version        # должно напечатать: rex.vdl 1.0.0 - режим: pip-установка
+vdl --version        # должно напечатать: rex.vdl 1.0.1 - режим: pip-установка
 nys                  # usage нормализатора
 ```
 
@@ -72,8 +72,8 @@ nys                  # usage нормализатора
 python -m build
 ```
 
-Создаст `dist/rex_vdl-1.0.0.tar.gz` (sdist) и
-`dist/rex_vdl-1.0.0-py3-none-any.whl` (wheel). Перед загрузкой:
+Создаст `dist/rex_vdl-1.0.1.tar.gz` (sdist) и
+`dist/rex_vdl-1.0.1-py3-none-any.whl` (wheel). Перед загрузкой:
 
 ```bash
 twine check dist/*
@@ -87,10 +87,10 @@ sdist) - sdist нужен для установки на платформах б
 legacy-режима, см. vdllib/modes.py):
 
 ```bash
-python -m zipfile -l dist/rex_vdl-1.0.0-py3-none-any.whl
+python -m zipfile -l dist/rex_vdl-1.0.1-py3-none-any.whl
 ```
 
-Внутри: `vdllib/...`, `nys.py`, метаданные `rex_vdl-1.0.0.dist-info/`.
+Внутри: `vdllib/...`, `nys.py`, метаданные `rex_vdl-1.0.1.dist-info/`.
 Если vdl.py попал внутрь - pip-установка ошибочно определит себя как
 legacy и включит автоустановку зависимостей.
 
