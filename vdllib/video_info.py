@@ -183,10 +183,10 @@ def _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser
     ydl_opts = {'quiet': True, 'skip_download': True}
     if platform == "youtube" and ("list=" in url or "/playlist" in url):
         ydl_opts['extract_flat'] = True
-    if platform == "youtube" and ydl_opts.get('extract_flat'):
+    if platform == "youtube" and ydl_opts.get('extract_flat') and YOUTUBE_LANG and YOUTUBE_LANG != 'default':
         # Язык метаданных YouTube = язык интерфейса приложения (config.YOUTUBE_LANG)
         # ТОЛЬКО для flat-извлечения плейлистов: browse-ответ вкладки отдаёт
-        # названия в языке запроса, по умолчанию yt-dlp шлёт hl=en, и русские
+        # названия в языке запроса, без указания yt-dlp шлёт hl=en, и русские
         # видео получали в меню и файле-списке англо-автопереведённые и
         # обрезанные названия (журнал 2026-12-21 22:28). Полное извлечение
         # видео язык не меняет: оригинальное название и так берётся из
@@ -197,6 +197,12 @@ def _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser
         # «оригиналом» оставались только HLS-дорожки 233/234 с неизвестным
         # битрейтом). no_warnings убирает одноразовое «Preferring "ru"
         # translated fields» из консоли; реальные проблемы приходят как ошибки.
+        # Значение '' или 'default' (задаётся в settings.json) override
+        # отключает: YouTube сам выбирает язык названий (yt-dlp шлёт hl=en).
+        # «Оригинальные» названия flat-выборка не отдаёт в принципе - YouTube
+        # переводит названия на язык запроса, поэтому для не-русских плейлистов
+        # язык меню/списка - это настройка YOUTUBE_LANG, итоговые же файлы
+        # всегда получают оригинальные метаданные (полное извлечение без lang).
         ydl_opts['extractor_args'] = {'youtube': {'lang': [YOUTUBE_LANG]}}
         ydl_opts['no_warnings'] = True
         log_debug(f"get_video_info: язык метаданных YouTube (flat): {YOUTUBE_LANG}")

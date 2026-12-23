@@ -29,14 +29,15 @@ SETTING_DESCRIPTIONS = {
     'PAGE_SIZE': 'Сколько видео плейлиста выводить на одной странице',
     'PAGE_TIMEOUT': 'Пауза (секунд) между страницами плейлиста',
     'MAX_RETRIES': 'Максимум попыток повторной загрузки при обрывах',
-    'YOUTUBE_LANG': 'Язык названий в списках плейлистов YouTube (код hl, ru/en/...)',
+    'YOUTUBE_LANG': 'Язык названий в списках плейлистов YouTube (код hl: ru/en/...; только меню и файл-список, файлы качаются с оригинальными метаданными; default или пусто - язык выбирает YouTube)',
     'MIN_DISPLAY_MS': 'Нормализация субтитров: минимальная длительность блока, ms',
     'INTER_CAPTION_GAP_MS': 'Нормализация субтитров: межтитровый интервал, ms',
+    'CHECK_VER': 'Проверять обновления (1) / отключить (0). legacy: проверка и автообновление зависимостей; pip: уведомление о rex.vdl и yt-dlp раз в сутки',
 }
 
 _INT_KEYS = {
     'DEBUG', 'DEBUG_APPEND', 'PAGE_SIZE', 'PAGE_TIMEOUT',
-    'MAX_RETRIES', 'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS',
+    'MAX_RETRIES', 'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'CHECK_VER',
 }
 
 

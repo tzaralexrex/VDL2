@@ -54,7 +54,10 @@ COOKIES_TG = 'cookies_tg.txt'       # Telegram
 
 MAX_RETRIES = 15  # Максимум попыток повторной загрузки при обрывах
 
-CHECK_VER = 1  # Проверять версии зависимостей (1) или только наличие модулей (0)
+CHECK_VER = 1  # Проверять обновления (1) или отключить проверку (0); поведение
+               # по режимам - см. deps.py: legacy - проверка/автообновление
+               # зависимостей при запуске, pip - уведомление о доступных
+               # обновлениях rex.vdl/yt-dlp (раз в сутки, без автообновления)
 
 # --- Настройки нормализации субтитров ---
 MIN_DISPLAY_MS = 200           # Минимальная длительность блока субтитров, ms
@@ -63,13 +66,11 @@ INTER_CAPTION_GAP_MS = 0       # Межтитровый интервал, ms
 # --- Папка журнала отладки ---
 LOG_DIR = ''                   # Пусто = по умолчанию (см. шапку файла)
 
-# --- Ключи, которые разрешено переопределять из settings.json (оба режима).
-# CHECK_VER не входит: в pip-режиме ветка автообновления зависимостей не
-# запускается вовсе (это работа pip), проверять нечего. ---
+# --- Ключи, которые разрешено переопределять из settings.json (оба режима) ---
 EDITABLE_SETTINGS = (
     'DEBUG', 'DEBUG_APPEND', 'DEBUG_FILE', 'LOG_DIR', 'InitialDir',
     'PAGE_SIZE', 'PAGE_TIMEOUT', 'MAX_RETRIES', 'YOUTUBE_LANG',
-    'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS',
+    'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'CHECK_VER',
 )
 _INT_SETTINGS = {
     'DEBUG', 'DEBUG_APPEND', 'PAGE_SIZE', 'PAGE_TIMEOUT',

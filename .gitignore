@@ -4,6 +4,10 @@ debug.log
 # Пользовательские настройки (legacy кладёт рядом со скриптом)
 settings.json
 
+# Кэш проверки обновлений (пишется в pip-режиме; при VDL_MODE=pip из исходников
+# оказался бы в корне репо)
+update_check.json
+
 # Файлы cookies
 cookies_*.txt
 

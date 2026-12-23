@@ -12,14 +12,17 @@
 #     импортируется, а при отсутствии печатается подсказка по переустановке.
 
 import importlib
+import json
 import os
 import shutil
 import subprocess
 import sys
+import time
+from pathlib import Path
 
 from .config import CHECK_VER
 from .logger import log_debug
-from .modes import APP_NAME, RUN_MODE
+from .modes import APP_NAME, RUN_MODE, TECH_DIR
 
 # --- Импорт функций для получения версии пакета (совместимость с Python <3.8) ---
 try:
@@ -126,6 +129,79 @@ def import_required(module_name, pypi_name=None):
             f"Работа невозможна."
         )
         sys.exit(1)
+
+
+# --- Уведомление об обновлениях в pip-режиме (CHECK_VER=1) ---
+# Автообновления в pip-режиме СОЗНАТЕЛЬНО нет: файлы site-packages могут быть
+# под системными правами (sudo-pip) или в изолированном venv pipx; запуск
+# "pip install -U" из работающего процесса небезопасен (Windows держит
+# исполняемые файлы открытыми, зависимости меняются под ногами), а движок
+# yt-dlp нельзя менять посреди сеанса скачивания. Поэтому - только
+# уведомление с готовой командой; обновляет пользователь, когда сам решит.
+# Проверка не чаще раза в сутки: результат (и факт отказа сети) кэшируется
+# в TECH_DIR/update_check.json, неудачная попытка повторяется через час.
+_UPDATE_CHECK_TTL = 24 * 3600      # успешная проверка действует сутки
+_UPDATE_CHECK_TTL_FAIL = 3600      # неудачная (сеть/PyPI недоступны) - час
+_UPDATE_CHECK_FILE = 'update_check.json'
+
+
+def _pypi_latest(pypi_name):
+    """Версия пакета на PyPI (JSON API) или None при недоступности."""
+    resp = requests.get(f"https://pypi.org/pypi/{pypi_name}/json", timeout=4)
+    if not resp.ok:
+        raise OSError(f"HTTP {resp.status_code}")
+    return resp.json()['info']['version']
+
+
+def notify_pip_updates(force=False):
+    """
+    pip-режим, CHECK_VER=1: печатает уведомление о доступных обновлениях
+    rex.vdl и yt-dlp с готовой командой обновления. Без автообновления
+    (см. комментарий над функцией). Сеть опрашивается не чаще раза в сутки
+    (кэш TECH_DIR/update_check.json; неудачная попытка - раз в час),
+    сохранённое уведомление напоминает о себе при каждом запуске, пока
+    пользователь не обновится. legacy-режим и CHECK_VER=0 выходят сразу.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    if RUN_MODE != 'pip' or not CHECK_VER:
+        return
+    cache_path = Path(TECH_DIR) / _UPDATE_CHECK_FILE
+    now = time.time()
+    try:
+        cache = json.loads(cache_path.read_text(encoding='utf-8'))
+        if not isinstance(cache, dict):
+            cache = {}
+    except (OSError, ValueError):
+        cache = {}
+    ttl = _UPDATE_CHECK_TTL if cache.get('ok') else _UPDATE_CHECK_TTL_FAIL
+    if not force and (now - cache.get('ts', 0)) < ttl:
+        messages = cache.get('messages') or []
+    else:
+        messages = []
+        ok = True
+        for dist, update_cmd in ((APP_NAME, f'pip install -U {APP_NAME}'),
+                                 ('yt-dlp', 'pip install -U yt-dlp')):
+            try:
+                installed = get_version(dist)
+                latest = _pypi_latest(dist)
+                if parse_version(installed) < parse_version(latest):
+                    messages.append(
+                        f"[i] Доступно обновление {dist}: {installed} → {latest}"
+                        f"  (обновить: {update_cmd})")
+                    log_debug(f"notify_pip_updates: {dist} {installed} < {latest}")
+            except Exception as e:
+                # Сеть/PyPI недоступны или пакет не виден в metadata - не
+                # причина прерывать запуск: молча повторим через час.
+                ok = False
+                log_debug(f"notify_pip_updates: не удалось проверить {dist}: {e}")
+        try:
+            cache_path.write_text(
+                json.dumps({'ts': now, 'ok': ok, 'messages': messages}),
+                encoding='utf-8')
+        except OSError as e:
+            log_debug(f"notify_pip_updates: не удалось записать кэш {cache_path}: {e}")
+    for msg in messages:
+        print(Fore.YELLOW + msg + Style.RESET_ALL)
 
 
 # --- Импорт сторонних модулей: pip-режим - без проверок, legacy - с автоустановкой ---

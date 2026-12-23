@@ -12,7 +12,7 @@ from pathlib import Path
 from . import state
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_TG, COOKIES_VI, COOKIES_VK, COOKIES_YT, DEBUG, MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
 from .cookies import CookieAuthFatalError, get_cookies_for_platform
-from .deps import DownloadError, Fore, Style, yt_dlp
+from .deps import DownloadError, Fore, Style, notify_pip_updates, yt_dlp
 from .downloader import download_video, fallback_download
 from .ffmpeg_utils import detect_ffmpeg_path
 from .formats import choose_format, find_best_audio, find_best_video, find_by_format_id
@@ -102,6 +102,10 @@ def main():
     print(Fore.CYAN + f"Режим: {mode_text}, {APP_NAME} {app_version()}" + Style.RESET_ALL)
     if DEBUG:
         print(Fore.CYAN + f"Журнал отладки: {log_file_path().resolve()}" + Style.RESET_ALL)
+
+    # Уведомление об обновлениях rex.vdl/yt-dlp (только pip-режим и CHECK_VER=1;
+    # сеть опрашивается раз в сутки, автообновления нет - см. deps.py)
+    notify_pip_updates()
 
     # Проверка наличия ffmpeg
     ffmpeg_path = detect_ffmpeg_path()
