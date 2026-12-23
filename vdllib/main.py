@@ -40,7 +40,7 @@ def parse_args():
     parser.add_argument('--terminal', '-t', action='store_true', help='Все запросы только в терминале, без окон диалогов (для удалённой консоли)')
     parser.add_argument('--bestvideo', action='store_true', help='Использовать bestvideo')
     parser.add_argument('--bestaudio', action='store_true', help='Использовать bestaudio')
-    parser.add_argument('--settings', action='store_true', help='Интерактивный редактор настроек (settings.json в папке настроек rex.vdl; legacy - подсказка, где править config.py). Самостоятельная операция: после редактора скрипт завершается, ссылка в той же команде не используется')
+    parser.add_argument('--settings', action='store_true', help='Интерактивный редактор настроек: ваши значения пишутся в settings.json (pip - в папке настроек rex.vdl, legacy - рядом с vdl.py) и применяются поверх значений по умолчанию из vdllib/config.py. Самостоятельная операция: после редактора скрипт завершается, ссылка в той же команде не используется')
     parser.add_argument('--version', '-v', action='store_true', help='Показать версию и режим запуска')
     # Для совместимости с одиночным тире и без тире
     # Собираем все sys.argv, ищем вручную
@@ -84,7 +84,9 @@ def main():
         print(f"{APP_NAME} {app_version()} — режим: {mode_text}")
         return
 
-    # --- Ключ --settings: интерактивный редактор настроек ---
+    # --- Ключ --settings: интерактивный редактор настроек (оба режима;
+    # унификация 1.1.0: дефолты в config.py, пользовательские правки - в
+    # settings.json поверх) ---
     if getattr(args, 'settings', False):
         interactive_edit()
         # Редактор - самостоятельная операция: после него всегда выходим,
@@ -1062,4 +1064,12 @@ def main():
                 print(Fore.RED + "Ошибка: итоговый файл для интеграции не найден." + Style.RESET_ALL)
                 log_debug("Ошибка: итоговый файл для интеграции не найден.")
         else:
-            log_debug("Файл MKV успешно прошёл финальную проверку по всем выбранным опциям.") 
+            log_debug("Файл MKV успешно прошёл финальную проверку по всем выбранным опциям.")
+
+
+# Запуск модулем "python -m vdllib.main" - запасной путь, если консольная
+# команда vdl не нашлась в PATH после установки (актуально для mac/linux,
+# где pip кладёт скрипты в пользовательский bin). Поддержка: Windows,
+# MacOS, Linux.
+if __name__ == '__main__':
+    main()

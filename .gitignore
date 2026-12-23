@@ -1,6 +1,9 @@
 # Лог отладки
 debug.log
 
+# Пользовательские настройки (legacy кладёт рядом со скриптом)
+settings.json
+
 # Файлы cookies
 cookies_*.txt
 

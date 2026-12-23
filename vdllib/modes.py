@@ -3,13 +3,15 @@
 #
 # Два режима работы пакета:
 #   legacy - запуск "python vdl.py" из папки исходников: vdllib лежит рядом с
-#     vdl.py, технические файлы (last_dir.txt, debug.log) и куки - рядом со
-#     скриптом, зависимости устанавливает сам vdllib.deps (import_or_update),
-#     настройки правятся вручную в vdllib/config.py;
+#     vdl.py, технические файлы (last_dir.txt, debug.log, settings.json) и
+#     куки - рядом со скриптом, зависимости устанавливает сам vdllib.deps
+#     (import_or_update);
 #   pip - пакет установлен командой "pip install rex.vdl": зависимости и
 #     обновления обеспечивает pip (ветка автоустановки deps не запускается),
-#     настройки - через ключ --settings (файл settings.json в папке настроек),
-#     технические файлы - в той же папке настроек (писать в site-packages нельзя).
+#     технические файлы - в папке настроек (писать в site-packages нельзя).
+#   Настройки с версии 1.1.0 едины для обоих режимов: значения по умолчанию -
+#     vdllib/config.py, пользовательские правки - settings.json поверх них
+#     (ключ --settings, редактор vdllib/settings.py).
 #
 # Определение режима: если рядом с ПАКЕТОМ (на уровень выше vdllib) лежит
 # vdl.py - это запуск из исходников (legacy); иначе пакет загружен из
@@ -75,8 +77,13 @@ APP_DIR = _app_dir()
 # legacy: рядом со скриптом (как раньше); pip: в папке настроек пользователя.
 TECH_DIR = SCRIPT_DIR if not IS_PIP else APP_DIR
 
-# --- Файл настроек (pip-режим; в legacy настройки правятся в vdllib/config.py) ---
-SETTINGS_FILE = APP_DIR / 'settings.json'
+# --- Файл пользовательских настроек (settings.json) ---
+# Единое поведение в обоих режимах (унификация 1.1.0): значения по умолчанию
+# живут в vdllib/config.py, пользовательские правки - в settings.json и
+# применяются поверх них при импорте config. Редактор - ключ "vdl --settings"
+# (vdllib/settings.py). Расположение файла следует за остальными техническими
+# файлами: legacy - рядом со vdl.py, pip - в папке настроек rex.vdl.
+SETTINGS_FILE = TECH_DIR / 'settings.json'
 
 # --- Папка куков по умолчанию (pip-режим: сюда сохраняются куки из браузера) ---
 COOKIES_DIR = (APP_DIR / 'cookies') if IS_PIP else None

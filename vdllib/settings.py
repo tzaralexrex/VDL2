@@ -1,15 +1,16 @@
 # -*- coding: utf-8 -*-
-# Настройки pip-установки: файл settings.json в папке настроек rex.vdl,
-# редактируется интерактивно ключом "vdl --settings".
+# Интерактивный редактор настроек: ключ "vdl --settings" (любой режим).
 #
-# В legacy-режиме настройки по-прежнему правятся вручную в vdllib/config.py
-# (settings.json там не читается - один источник настроек на режим, репорт
-# 2026-12-23), поэтому interactive_edit() в legacy печатает подсказку и не
-# меняет файлы.
+# Унификация с 1.1.0: поведение одинаково в pip и legacy. Значения по
+# умолчанию живут в vdllib/config.py (в legacy их можно править и вручную),
+# пользовательские изменения пишутся в settings.json и применяются поверх
+# них при следующем импорте config (см. config.apply_settings_file).
+# Расположение файла - modes.SETTINGS_FILE: в pip-режиме это папка настроек
+# rex.vdl (%APPDATA%\rex.vdl / ~/.config/rex.vdl), в legacy - рядом с
+# vdl.py (settings.json в .gitignore).
 #
-# Файл содержит только разрешённые ключи (config.EDITABLE_SETTINGS) и
-# применяется поверх значений config.py при следующем импорте config
-# (см. config.apply_settings_file). Поддержка: Windows, MacOS, Linux.
+# Файл содержит только разрешённые ключи (config.EDITABLE_SETTINGS).
+# Поддержка: Windows, MacOS, Linux.
 
 import json
 from pathlib import Path
@@ -23,7 +24,7 @@ SETTING_DESCRIPTIONS = {
     'DEBUG': 'Отладочный журнал debug.log (1 - включён, 0 - выключен)',
     'DEBUG_APPEND': 'Дописывать журнал к существующему (1) или перезаписывать (0)',
     'DEBUG_FILE': 'Имя файла журнала (по умолчанию debug.log)',
-    'LOG_DIR': 'Папка журнала (пусто - по умолчанию: pip - папка настроек rex.vdl)',
+    'LOG_DIR': 'Папка журнала (пусто - по умолчанию: pip - папка настроек rex.vdl, legacy - рядом со скриптом)',
     'InitialDir': 'Подпапка по умолчанию для сохранения видео',
     'PAGE_SIZE': 'Сколько видео плейлиста выводить на одной странице',
     'PAGE_TIMEOUT': 'Пауза (секунд) между страницами плейлиста',
@@ -80,15 +81,16 @@ def interactive_edit(path=SETTINGS_FILE):
     """
     Интерактивный редактор настроек: показывает каждую разрешённую настройку,
     принимает новое значение (Enter - оставить), пишет settings.json.
-    В legacy-режиме настройки не трогает - печатает путь к config.py.
+    Работает в обоих режимах (унификация 1.1.0); значения по умолчанию
+    остаются в vdllib/config.py, файл перекрывает их поверх.
     Поддержка: Windows, MacOS, Linux.
     """
+    mode_hint = ''
     if RUN_MODE != 'pip':
-        print(Fore.YELLOW
-              + "\nLegacy-режим (запуск из исходников): настройки правятся вручную в файле"
-              + "\n  vdllib/config.py (значения по умолчанию), settings.json не используется."
-              + Style.RESET_ALL)
-        return
+        mode_hint = (Fore.YELLOW
+                     + "\nLegacy-режим: значения по умолчанию - vdllib/config.py,"
+                     + "\n  ваши изменения поверх них - в settings.json рядом с vdl.py."
+                     + Style.RESET_ALL)
 
     data = read_settings_file(path)
     if data is None:
@@ -96,6 +98,9 @@ def interactive_edit(path=SETTINGS_FILE):
     if not isinstance(data, dict):
         print(f"[!] Файл {path} повреждён (не объект JSON) - будет перезаписан заново.")
         data = {}
+
+    if mode_hint:
+        print(mode_hint)
 
     print(f"\n=== Настройки {APP_NAME} ({path}) ===")
     print("Enter - оставить значение, '-' - убрать настройку из файла (вернуть значение по умолчанию).")
