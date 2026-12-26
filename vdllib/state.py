@@ -21,3 +21,4 @@ USER_SELECTED_OUTPUT_NAME = None       # Имя итогового файла
 USER_SELECTED_OUTPUT_PATH = None       # Путь для сохранения
 USER_SAVE_SOURCE_URL = None           # Сохранять исходную ссылку в «Комментарий» файла (None = ещё не спрошено)
 USER_TERMINAL_MODE = False             # Все запросы в терминале (ключ -t/--terminal)
+USER_VERBOSE = False                   # Расширенный вывод (ключ --verbose, 1.4.0)

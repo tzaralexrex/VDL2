@@ -4,6 +4,7 @@
 
 import argparse
 import re
+import shutil
 import signal
 import sys
 import time
@@ -19,7 +20,7 @@ from .ffmpeg_utils import detect_ffmpeg_path
 from .formats import choose_format, find_best_audio, find_best_video, find_by_format_id
 from .fs_utils import get_unique_filename, parse_selection
 from .logger import log_debug, log_file_path
-from .modes import APP_NAME, RUN_MODE, app_version
+from .modes import APP_NAME, RUN_MODE, SETTINGS_FILE, app_version
 from .muxing import check_mkv_integrity, mux_mkv_with_subs_and_chapters, save_chapters_to_file
 from .output import ask_output_filename, ask_output_format, select_output_folder
 from .playlists import (collect_playlists, collect_user_choices_for_playlists, download_tasks,
@@ -30,6 +31,160 @@ from .urlutils import (extract_platform_and_url, get_youtube_playlists_url,
                        is_youtube_channel_url, is_youtube_playlists_url)
 from .video_info import get_video_info, is_video_unavailable_error, safe_get_video_info
 
+# --- Темы расширенной справки (--help ТЕМА, задача 1.4.0): тема -> заголовок
+# раздела README. Порядок кортежа = порядок вывода списка при опечатке. ---
+_README_SECTIONS = (
+    ('cookie',     'Куки и авторизация'),
+    ('settings',   'Настройки'),
+    ('install',    'Установка с нуля (для обычного пользователя)'),
+    ('keys',       'Ключи запуска'),
+    ('features',   'Возможности'),
+    ('quickstart', 'Быстрый старт'),
+    ('lang',       'Язык метаданных YouTube'),
+    ('debug',      'Журнал отладки'),
+    ('nys',        'Нормализатор субтитров nys'),
+    ('ffmpeg',     'ffmpeg и JS-рантайм'),
+    ('arch',       'Архитектура (для разработчика)'),
+    ('known',      'Известные тонкости (уже обработаны скриптом)'),
+    ('links',      'Ссылки'),
+)
+HELP_TOPICS = dict(_README_SECTIONS)
+HELP_TOPICS.update({
+    'full': None,  # весь README постранично
+    # Синонимы: разные привычки написания
+    'cookies': 'Куки и авторизация',
+    'setup': 'Установка с нуля (для обычного пользователя)',
+    'update': 'Установка с нуля (для обычного пользователя)',  # абзац «Обновление» внутри раздела
+    'start': 'Быстрый старт',
+    'youtube': 'Язык метаданных YouTube',
+    'log': 'Журнал отладки',
+    'dev': 'Архитектура (для разработчика)',
+    'issues': 'Известные тонкости (уже обработаны скриптом)',
+})
+
+
+def _load_readme_text():
+    """
+    Текст README.md для --help ТЕМА: в исходниках/legacy — файл рядом с
+    пакетом; в pip-установке — описание пакета из METADATA (readme из
+    pyproject попадает в METADATA при сборке колеса). None — не найдено.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    for cand in (Path(__file__).resolve().parent.parent / 'README.md',
+                 Path(__file__).resolve().parent / 'README.md'):
+        if cand.is_file():
+            try:
+                return cand.read_text(encoding='utf-8')
+            except OSError:
+                pass
+    if RUN_MODE == 'pip':
+        try:
+            from importlib.metadata import metadata
+            desc = metadata(APP_NAME).get('Description', '')
+            if len(desc) > 200:  # полное описание (README), а не заглушка
+                return desc
+        except Exception:
+            pass  # метаданные недоступны - скажем «README не найден»
+    return None
+
+
+def _extract_readme_section(text, title):
+    """
+    Строки раздела «## title» до следующего «## » (подразделы «### »
+    остаются внутри раздела). None — раздел не найден.
+    """
+    lines = text.splitlines()
+    start = None
+    for i, ln in enumerate(lines):
+        if ln.strip() == f'## {title}':
+            start = i
+            break
+    if start is None:
+        return None
+    end = len(lines)
+    for j in range(start + 1, len(lines)):
+        if lines[j].startswith('## '):
+            end = j
+            break
+    return '\n'.join(lines[start:end]).rstrip()
+
+
+def _highlight_readme(text):
+    """Подсвечивает заголовки Markdown при выводе README в терминал."""
+    out = []
+    for ln in text.splitlines():
+        if ln.startswith('### '):
+            out.append(Fore.CYAN + ln + Style.RESET_ALL)
+        elif ln.startswith('## '):
+            out.append(Style.BRIGHT + Fore.CYAN + ln + Style.RESET_ALL)
+        elif ln.startswith('# '):
+            out.append(Style.BRIGHT + Fore.YELLOW + ln + Style.RESET_ALL)
+        else:
+            out.append(ln)
+    return '\n'.join(out)
+
+
+def _print_paginated(text):
+    """
+    Постраничный вывод с паузами «Enter — дальше, q — выход». Паузы только
+    в интерактивном терминале; в пайпах/тестах (не-tty) — сразу всё.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    lines = text.splitlines()
+    try:
+        page = max(10, shutil.get_terminal_size(fallback=(80, 24)).lines - 2)
+    except (OSError, ValueError):
+        page = 22
+    total_pages = max(1, (len(lines) + page - 1) // page)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    for num, start in enumerate(range(0, len(lines), page), 1):
+        for ln in lines[start:start + page]:
+            print(ln)
+        if interactive and num < total_pages:
+            try:
+                ans = input(Fore.CYAN + f"— стр. {num}/{total_pages}: Enter — дальше, q — выход — " + Style.RESET_ALL)
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return
+            if ans.strip().lower() in ('q', 'й', 'quit', 'exit'):
+                return
+
+
+def _show_help_topic(topic, parser):
+    """
+    Расширенная справка (1.4.0): '' — краткая справка argparse; 'full' —
+    весь README постранично; тема — раздел README (cookie, settings,
+    install, ...); неизвестная тема — список доступных тем.
+    Завершает процесс с кодом 0. Поддержка: Windows, MacOS, Linux.
+    """
+    if not topic:
+        parser.print_help()
+        sys.exit(0)
+    readme = _load_readme_text()
+    if readme is None:
+        print(Fore.YELLOW + "README не найден в этой установке — краткая справка:" + Style.RESET_ALL)
+        parser.print_help()
+        sys.exit(0)
+    if topic == 'full':
+        print(Fore.CYAN + f"{APP_NAME}: полный README (q — прервать вывод)" + Style.RESET_ALL)
+        print()
+        _print_paginated(_highlight_readme(readme))
+        sys.exit(0)
+    title = HELP_TOPICS.get(topic)
+    section = _extract_readme_section(readme, title) if title else None
+    if section is None:
+        avail = ', '.join(t for t, _ in _README_SECTIONS)
+        print(Fore.YELLOW + f"Нет темы справки «{topic}»." + Style.RESET_ALL)
+        print(f"Доступные темы (vdl --help ТЕМА): {avail}, full (весь README).")
+        print("Синонимы: cookies, setup, update, start, youtube, log, dev, issues.")
+        sys.exit(0)
+    print(Style.BRIGHT + Fore.CYAN + f"=== {APP_NAME}: {title} ===" + Style.RESET_ALL)
+    print()
+    _print_paginated(_highlight_readme(section))
+    print(Fore.CYAN + "=== конец раздела; другие темы: vdl --help ТЕМА; весь README: vdl --help full ===" + Style.RESET_ALL)
+    sys.exit(0)
+
+
 def parse_args():
     """
     Парсит аргументы командной строки.
@@ -37,6 +192,7 @@ def parse_args():
     """
     parser = argparse.ArgumentParser(
         prog='vdl',
+        add_help=False,
         description=(
             "Универсальный загрузчик видео/аудио (обёртка над yt-dlp): качество\n"
             "и кодеки из меню, плейлисты с выбором позиций диапазонами,\n"
@@ -46,10 +202,12 @@ def parse_args():
         ),
         epilog=(
             "обновление:  pip install -U rex.vdl  (движок: pip install -U yt-dlp)\n"
+            "справка:     vdl --help ТЕМА — расширенная: full (весь README), cookie,\n"
+            "             settings, install, keys, features, quickstart, lang, debug,\n"
+            "             nys, ffmpeg, arch, links; без темы — этот экран\n"
             "прерывание:  Ctrl+C — прервать текущую операцию и вернуться к вводу ссылки;\n"
             "             на запросе ссылки Ctrl+C завершает скрипт;\n"
-            "             Ctrl+Break (Windows) / Ctrl+\\ (Linux, macOS) — немедленный выход.\n"
-            "подробности: README — «Возможности», «Куки и авторизация»."
+            "             Ctrl+Break (Windows) / Ctrl+\\ (Linux, macOS) — немедленный выход."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -60,6 +218,12 @@ def parse_args():
     parser.add_argument('--bestaudio', action='store_true', help='Использовать bestaudio')
     parser.add_argument('--settings', action='store_true', help='Интерактивный редактор настроек: ваши значения пишутся в settings.json (pip - в папке настроек rex.vdl, legacy - рядом с vdl.py) и применяются поверх значений по умолчанию из vdllib/config.py. Самостоятельная операция: после редактора скрипт завершается, ссылка в той же команде не используется')
     parser.add_argument('--version', '-v', action='store_true', help='Показать версию и режим запуска')
+    parser.add_argument('--verbose', action='store_true',
+                        help='Расширенный вывод: подсказки при работе, подробные описания опций в --settings, полный README в --help')
+    # Свой --help (add_help=False): понимает тему — «vdl --help cookie»,
+    # «vdl --help full», «vdl --verbose --help» (= full)
+    parser.add_argument('--help', '-h', dest='help_topic', nargs='?', const='', default=None,
+                        help='Краткая справка; с темой — раздел: full (весь README), cookie, settings, install, keys, features, quickstart, lang, debug, nys, ffmpeg, arch, links; синонимы: cookies, setup, update, start, youtube, log, dev, issues')
     # Для совместимости с одиночным тире и без тире
     # Собираем все sys.argv, ищем вручную
     args, unknown = parser.parse_known_args()
@@ -83,6 +247,26 @@ def parse_args():
             args.settings = True
         if arg.lower() == 'version':
             args.version = True
+        if arg.lower() == 'verbose':
+            args.verbose = True
+    # help без тире: «vdl help» — краткая справка, «vdl help cookie» — тема
+    # (тема берётся только из известного списка, чтобы не путать со ссылкой)
+    if args.help_topic is None:
+        argv_rest = sys.argv[1:]
+        for i, arg in enumerate(argv_rest):
+            if arg.lower() == 'help':
+                args.help_topic = ''
+                nxt = argv_rest[i + 1:i + 2]
+                if nxt and nxt[0].lower() in HELP_TOPICS:
+                    args.help_topic = nxt[0].lower()
+                break
+    # --- Справка обрабатывается здесь: краткая, тема или полный README
+    # (--help full и --verbose --help — полный README с постраничными паузами) ---
+    if args.help_topic is not None:
+        topic = args.help_topic.strip().lower()
+        if not topic and args.verbose:
+            topic = 'full'
+        _show_help_topic(topic, parser)
     return args
 
 def _hard_exit(signum, frame):
@@ -133,7 +317,7 @@ def main():
     # унификация 1.1.0: дефолты в config.py, пользовательские правки - в
     # settings.json поверх) ---
     if getattr(args, 'settings', False):
-        interactive_edit()
+        interactive_edit(verbose=bool(getattr(args, 'verbose', False)))
         # Редактор - самостоятельная операция: после него всегда выходим,
         # НЕ продолжая в режим загрузки (репорт 2026-12-23: слово settings
         # без тире argparse кладёт в позиционный url, и оно уходило дальше
@@ -145,7 +329,14 @@ def main():
     # (репорт 2026-12-23: пользователь должен видеть путь журнала)
     mode_text = 'pip-установка' if RUN_MODE == 'pip' else 'legacy (запуск из исходников)'
     print(Fore.CYAN + f"Режим: {mode_text}, {APP_NAME} {app_version()}" + Style.RESET_ALL)
-    if DEBUG:
+    # Расширенный вывод (--verbose, 1.4.0): подсказки при работе и больше
+    # служебной информации; см. также state.USER_VERBOSE ниже
+    verbose = bool(getattr(args, 'verbose', False))
+    state.USER_VERBOSE = verbose
+    if verbose:
+        print(Fore.CYAN + "Расширенный вывод (--verbose): подсказки включены" + Style.RESET_ALL)
+        print(Fore.CYAN + f"Настройки: {SETTINGS_FILE} (vdl --settings)" + Style.RESET_ALL)
+    if DEBUG or verbose:
         print(Fore.CYAN + f"Журнал отладки: {log_file_path().resolve()}" + Style.RESET_ALL)
 
     # Уведомление об обновлениях rex.vdl/yt-dlp (только pip-режим и CHECK_VER=1;
@@ -165,6 +356,8 @@ def main():
             "или поместите ffmpeg в системный путь PATH.\n"
         )
         sys.exit(1)
+    if verbose:
+        print(Fore.CYAN + f"ffmpeg: {ffmpeg_path}" + Style.RESET_ALL)
 
     auto_mode = args.auto
     raw_url = args.url
@@ -196,6 +389,8 @@ def _session_loop(args, auto_mode, raw_url):
     сеанс со сбросом ссылки.
     Поддержка: Windows, MacOS, Linux.
     """
+    if state.USER_VERBOSE:
+        print(Fore.CYAN + "Подсказка: YouTube, VK, Rutube, Vimeo, Facebook, Telegram и другие сайты yt-dlp; пустой ввод — переспросить; Ctrl+C — выход." + Style.RESET_ALL)
     while True:
         if not raw_url:
             try:

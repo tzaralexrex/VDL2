@@ -40,6 +40,60 @@ _INT_KEYS = {
     'MAX_RETRIES', 'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'CHECK_VER',
 }
 
+# Подробные описания для --verbose --settings (1.4.0): 1-3 строки по каждой
+# настройке - где применяется и что меняет; краткие - SETTING_DESCRIPTIONS
+SETTING_DETAILS = {
+    'DEBUG': (
+        'Журнал пишет технические детали работы: запросы, ответы сайтов,',
+        'выбор форматов, решения о куки. Включайте на время разбора проблем;',
+        'в журнал попадают версия, режим запуска и все ключевые шаги.',
+    ),
+    'DEBUG_APPEND': (
+        '1 - каждый запуск дописывает в конец журнала, история сохраняется;',
+        '0 - журнал перезаписывается, в нём всегда только последний запуск.',
+    ),
+    'DEBUG_FILE': (
+        'Имя файла журнала (по умолчанию debug.log). Папка - см. LOG_DIR.',
+    ),
+    'LOG_DIR': (
+        'Папка журнала. Пусто - место по умолчанию: pip - папка настроек',
+        'rex.vdl, legacy - рядом со скриптом.',
+    ),
+    'InitialDir': (
+        'Подпапка по умолчанию, куда предлагается сохранять видео',
+        '(например Video). Относительно базовой папки сохранения.',
+    ),
+    'PAGE_SIZE': (
+        'Сколько видео плейлиста показывается на одной странице списка',
+        'перед паузой (Enter - следующая страница).',
+    ),
+    'PAGE_TIMEOUT': (
+        'Сколько секунд ждать между страницами списка плейлиста.',
+    ),
+    'MAX_RETRIES': (
+        'Сколько раз повторять запрос при сетевых сбоях и бот-проверках',
+        'сайтов, прежде чем сдаться.',
+    ),
+    'YOUTUBE_LANG': (
+        'Код языка (ru, en, ...) для названий в меню и файлах-списках',
+        'плейлистов YouTube. На метаданные скачанных файлов не влияет -',
+        'они остаются оригинальными. default или пусто - язык выбирает YouTube.',
+    ),
+    'MIN_DISPLAY_MS': (
+        'Нормализация субтитров (nys): минимальная длительность показа',
+        'блока, миллисекунды. Подробнее: vdl --help nys.',
+    ),
+    'INTER_CAPTION_GAP_MS': (
+        'Нормализация субтитров (nys): межтитровый интервал, миллисекунды.',
+        'Подробнее: vdl --help nys.',
+    ),
+    'CHECK_VER': (
+        '1 - проверять обновления: legacy ставит свежие зависимости при',
+        'запуске, pip раз в сутки напоминает о rex.vdl и yt-dlp.',
+        '0 - полностью выключить проверки.',
+    ),
+}
+
 
 def read_settings_file(path=SETTINGS_FILE):
     """Читает settings.json (dict) или None, если файла/разбора нет."""
@@ -51,12 +105,16 @@ def read_settings_file(path=SETTINGS_FILE):
         return {}
 
 
-def _prompt_value(key, current):
+def _prompt_value(key, current, verbose=False):
     """Спрашивает новое значение одной настройки; None - оставить как есть."""
     desc = SETTING_DESCRIPTIONS.get(key, key)
     is_int = key in _INT_KEYS
     type_hint = 'целое число' if is_int else 'строка'
     print(f"\n{key} - {desc}")
+    if verbose:
+        # Расширенное описание (--verbose --settings, 1.4.0)
+        for dline in SETTING_DETAILS.get(key, ()):
+            print(f"    {dline}")
     print(f"  Текущее значение: {current!r} ({type_hint})")
     try:
         raw = input("  Новое значение (Enter - оставить, '-' - удалить из файла настроек): ").strip()
@@ -78,12 +136,13 @@ def _prompt_value(key, current):
     return raw, 'set'
 
 
-def interactive_edit(path=SETTINGS_FILE):
+def interactive_edit(path=SETTINGS_FILE, verbose=False):
     """
     Интерактивный редактор настроек: показывает каждую разрешённую настройку,
     принимает новое значение (Enter - оставить), пишет settings.json.
     Работает в обоих режимах (унификация 1.1.0); значения по умолчанию
     остаются в vdllib/config.py, файл перекрывает их поверх.
+    verbose (--verbose) - печатать подробные описания опций (1.4.0).
     Поддержка: Windows, MacOS, Linux.
     """
     mode_hint = ''
@@ -102,13 +161,15 @@ def interactive_edit(path=SETTINGS_FILE):
 
     if mode_hint:
         print(mode_hint)
+    if verbose:
+        print(Fore.CYAN + "\nРасширенный режим (--verbose): у каждой настройки - подробное описание." + Style.RESET_ALL)
 
     print(f"\n=== Настройки {APP_NAME} ({path}) ===")
     print("Enter - оставить значение, '-' - убрать настройку из файла (вернуть значение по умолчанию).")
     changes = {}
     for key in cfg.EDITABLE_SETTINGS:
         current = data[key] if key in data else getattr(cfg, key, None)
-        value, action = _prompt_value(key, current)
+        value, action = _prompt_value(key, current, verbose=verbose)
         if action == 'set':
             changes[key] = value
         elif action == 'remove':
