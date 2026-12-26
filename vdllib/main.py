@@ -20,6 +20,7 @@ from .ffmpeg_utils import detect_ffmpeg_path
 from .formats import choose_format, find_best_audio, find_best_video, find_by_format_id
 from .fs_utils import get_unique_filename, parse_selection
 from .logger import log_debug, log_file_path
+from .logs import LOG_SUBCOMMANDS, check_log_size_on_start, run_log_command
 from .modes import APP_NAME, RUN_MODE, SETTINGS_FILE, app_version
 from .muxing import check_mkv_integrity, mux_mkv_with_subs_and_chapters, save_chapters_to_file
 from .output import ask_output_filename, ask_output_format, select_output_folder
@@ -224,15 +225,23 @@ def parse_args():
     # «vdl --help full», «vdl --verbose --help» (= full)
     parser.add_argument('--help', '-h', dest='help_topic', nargs='?', const='', default=None,
                         help='Краткая справка; с темой — раздел: full (весь README), cookie, settings, install, keys, features, quickstart, lang, debug, nys, ffmpeg, arch, links; синонимы: cookies, setup, update, start, youtube, log, dev, issues')
+    # Журнал отладки (1.5.0): nargs='*' - подкоманда и параметр после ключа
+    parser.add_argument('--log', '--logs', dest='log_cmd', nargs='*', default=None,
+                        help='Журнал отладки: без параметров - путь и размер; size [set], name [set], path [set], delete, clear, rename, view [N], open, help')
     # Для совместимости с одиночным тире и без тире
     # Собираем все sys.argv, ищем вручную
     args, unknown = parser.parse_known_args()
-    # Если url не найден, ищем вручную первый аргумент, похожий на ссылку
-    if not args.url:
-        for arg in sys.argv[1:]:
-            if re.match(r'^https?://', arg):
-                args.url = arg
-                break
+    # --log/--logs: ссылка внутри параметров - это ссылка на скачивание
+    # («vdl --log https://...» = показать инфо журнала и качать дальше)
+    if args.log_cmd:
+        cleaned = []
+        for tok in args.log_cmd:
+            if re.match(r'^https?://', str(tok)):
+                if not args.url:
+                    args.url = tok
+                continue
+            cleaned.append(tok)
+        args.log_cmd = cleaned
     # Поддержка ключей без тире (например, auto, bestvideo, terminal, settings, version)
     for arg in sys.argv[1:]:
         if arg.lower() == 'auto':
@@ -255,10 +264,44 @@ def parse_args():
         argv_rest = sys.argv[1:]
         for i, arg in enumerate(argv_rest):
             if arg.lower() == 'help':
+                # «vdl --log help» / «vdl log help» — это подкоманда журнала,
+                # а не вызов краткой справки: пропускаем help после log-ключа
+                prev = argv_rest[i - 1].lower().lstrip('-') if i > 0 else ''
+                if prev in ('log', 'logs'):
+                    continue
                 args.help_topic = ''
                 nxt = argv_rest[i + 1:i + 2]
                 if nxt and nxt[0].lower() in HELP_TOPICS:
                     args.help_topic = nxt[0].lower()
+                break
+    # log/logs без тире (1.5.0): «vdl log delete», «vdl log size set»,
+    # «vdl log view 50» (подкоманда - только из известного списка)
+    if args.log_cmd is None:
+        argv_rest = sys.argv[1:]
+        for i, arg in enumerate(argv_rest):
+            if arg.lower() in ('log', 'logs'):
+                params = []
+                rest = argv_rest[i + 1:]
+                if rest and rest[0].lower() in LOG_SUBCOMMANDS:
+                    params.append(rest[0].lower())
+                    nxt = rest[1:2]
+                    if (params[0] in ('size', 'name', 'path')
+                            and nxt and nxt[0].lower() == 'set'):
+                        params.append('set')
+                    elif params[0] == 'view' and nxt and nxt[0].isdigit():
+                        params.append(nxt[0])
+                args.log_cmd = params
+                # само слово log/logs могло попасть позиционным в url
+                if args.url and str(args.url).lower() in ('log', 'logs'):
+                    args.url = None
+                break
+    # Слово-ключ в url - не ссылка; url ищем вручную, если его нет
+    if args.url and str(args.url).lower() in ('log', 'logs'):
+        args.url = None
+    if not args.url:
+        for arg in sys.argv[1:]:
+            if re.match(r'^https?://', arg):
+                args.url = arg
                 break
     # --- Справка обрабатывается здесь: краткая, тема или полный README
     # (--help full и --verbose --help — полный README с постраничными паузами) ---
@@ -325,6 +368,15 @@ def main():
         # игнорируется - настройки отдельная операция).
         return
 
+    # --- Ключ --log/--logs: команды работы с журналом отладки (1.5.0).
+    # Самостоятельная операция (как --settings): печатает результат и
+    # завершается; если в той же команде задана ссылка - после команд
+    # продолжится обычный сценарий загрузки ---
+    if getattr(args, 'log_cmd', None) is not None:
+        run_log_command(args.log_cmd, terminal=bool(getattr(args, 'terminal', False)))
+        if not getattr(args, 'url', None):
+            return
+
     # Строка режима: откуда запущен пакет и куда пишется журнал отладки
     # (репорт 2026-12-23: пользователь должен видеть путь журнала)
     mode_text = 'pip-установка' if RUN_MODE == 'pip' else 'legacy (запуск из исходников)'
@@ -338,6 +390,11 @@ def main():
         print(Fore.CYAN + f"Настройки: {SETTINGS_FILE} (vdl --settings)" + Style.RESET_ALL)
     if DEBUG or verbose:
         print(Fore.CYAN + f"Журнал отладки: {log_file_path().resolve()}" + Style.RESET_ALL)
+
+    # Стартовая проверка размера журнала (1.5.0): файл больше лимита
+    # LOG_MAX_SIZE МБ - предупреждение и выбор (d - удалить, r - переименовать,
+    # Enter - оставить; в --auto - только предупреждение)
+    check_log_size_on_start(auto=bool(getattr(args, 'auto', False)))
 
     # Уведомление об обновлениях rex.vdl/yt-dlp (только pip-режим и CHECK_VER=1;
     # сеть опрашивается раз в сутки, автообновления нет - см. deps.py)

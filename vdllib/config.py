@@ -65,16 +65,19 @@ INTER_CAPTION_GAP_MS = 0       # Межтитровый интервал, ms
 
 # --- Папка журнала отладки ---
 LOG_DIR = ''                   # Пусто = по умолчанию (см. шапку файла)
+LOG_MAX_SIZE = 10              # Предельный размер журнала, МБ (0 - не проверять);
+                               # при старте файл больше лимита - предупреждение
+                               # с выбором (удалить/переименовать), см. logs.py
 
 # --- Ключи, которые разрешено переопределять из settings.json (оба режима) ---
 EDITABLE_SETTINGS = (
-    'DEBUG', 'DEBUG_APPEND', 'DEBUG_FILE', 'LOG_DIR', 'InitialDir',
+    'DEBUG', 'DEBUG_APPEND', 'DEBUG_FILE', 'LOG_DIR', 'LOG_MAX_SIZE', 'InitialDir',
     'PAGE_SIZE', 'PAGE_TIMEOUT', 'MAX_RETRIES', 'YOUTUBE_LANG',
     'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'CHECK_VER',
 )
 _INT_SETTINGS = {
     'DEBUG', 'DEBUG_APPEND', 'PAGE_SIZE', 'PAGE_TIMEOUT',
-    'MAX_RETRIES', 'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS',
+    'MAX_RETRIES', 'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'LOG_MAX_SIZE',
 }
 
 
