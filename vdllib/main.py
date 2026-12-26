@@ -4,6 +4,7 @@
 
 import argparse
 import re
+import signal
 import sys
 import time
 import traceback
@@ -34,7 +35,24 @@ def parse_args():
     Парсит аргументы командной строки.
     Поддержка: Windows, MacOS, Linux.
     """
-    parser = argparse.ArgumentParser(description="Universal Video Downloader", add_help=True)
+    parser = argparse.ArgumentParser(
+        prog='vdl',
+        description=(
+            "Универсальный загрузчик видео/аудио (обёртка над yt-dlp): качество\n"
+            "и кодеки из меню, плейлисты с выбором позиций диапазонами,\n"
+            "аудиодорожки (оригинал/автоперевод), субтитры с нормализацией,\n"
+            "главы, интеграция субтитров и глав в MKV, куки для сайтов с\n"
+            "авторизацией (YouTube, VK и др.)."
+        ),
+        epilog=(
+            "обновление:  pip install -U rex.vdl  (движок: pip install -U yt-dlp)\n"
+            "прерывание:  Ctrl+C — прервать текущую операцию и вернуться к вводу ссылки;\n"
+            "             на запросе ссылки Ctrl+C завершает скрипт;\n"
+            "             Ctrl+Break (Windows) / Ctrl+\\ (Linux, macOS) — немедленный выход.\n"
+            "подробности: README — «Возможности», «Куки и авторизация»."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument('url', nargs='?', help='Ссылка на видео или плейлист')
     parser.add_argument('--auto', '-a', action='store_true', help='Автоматический режим (не задавать вопросов)')
     parser.add_argument('--terminal', '-t', action='store_true', help='Все запросы только в терминале, без окон диалогов (для удалённой консоли)')
@@ -67,12 +85,39 @@ def parse_args():
             args.version = True
     return args
 
+def _hard_exit(signum, frame):
+    """
+    Обработчик Ctrl+Break (Windows) / Ctrl+\\ (Linux, MacOS): немедленный
+    выход из любой точки работы. SystemExit — BaseException, обычные
+    «except Exception» внутри vdllib его не перехватывают, finally-блоки
+    при раскрутке стека выполняются.
+    Поддержка: Windows, MacOS, Linux.
+    """
+    print("\n" + Fore.YELLOW + "Работа прервана." + Style.RESET_ALL)
+    sys.exit(0)
+
+
+def _install_hard_exit():
+    """
+    Регистрирует немедленное прерывание работы: Ctrl+Break (Windows-терминал),
+    Ctrl+\\ (Linux, MacOS). Дополняет Ctrl+C (см. _session_loop).
+    Поддержка: Windows, MacOS, Linux.
+    """
+    if hasattr(signal, 'SIGBREAK'):
+        signal.signal(signal.SIGBREAK, _hard_exit)
+    elif hasattr(signal, 'SIGQUIT'):
+        signal.signal(signal.SIGQUIT, _hard_exit)
+
+
 def main():
     """
     Главная функция: запускает обработку, парсинг, скачивание.
     Весь пользовательский ввод и основной цикл работы.
     Поддержка: Windows, MacOS, Linux.
     """
+
+    # Жёсткое прерывание Ctrl+Break/Ctrl+\ из любой точки (задача 2026-12-26)
+    _install_hard_exit()
 
     print(Fore.YELLOW + "Universal Video Downloader")
 
@@ -128,9 +173,37 @@ def main():
     state.USER_TERMINAL_MODE = bool(getattr(args, 'terminal', False))
     if state.USER_TERMINAL_MODE:
         log_debug("Режим --terminal: диалоги отключены, все запросы в терминале")
+    # --- Прерывания (задача 2026-12-26): Ctrl+C во время обработки — прервать
+    # текущую операцию и вернуться к вводу ссылки; Ctrl+C/Ctrl+D на самом
+    # запросе ссылки — выход («Работа прервана»). После Ctrl+C во время
+    # обработки сеанс перезапускается этим внешним циклом. ---
+    while True:
+        try:
+            _session_loop(args, auto_mode, raw_url)
+            break
+        except (KeyboardInterrupt, EOFError):
+            print("\n" + Fore.YELLOW + "Прервано — возврат к вводу ссылки (Ctrl+C на запросе ссылки — выход)." + Style.RESET_ALL)
+            log_debug("Прерывание Ctrl+C во время обработки: возврат к вводу ссылки")
+            raw_url = None
+
+
+def _session_loop(args, auto_mode, raw_url):
+    """
+    Один интерактивный сеанс: запрос ссылки у пользователя и полный цикл
+    её обработки. Самостоятельно завершается только по Ctrl+C/Ctrl+D
+    на запросе ссылки («Работа прервана»); Ctrl+C во время обработки
+    выкидывает KeyboardInterrupt наверх — обёртка в main() перезапускает
+    сеанс со сбросом ссылки.
+    Поддержка: Windows, MacOS, Linux.
+    """
     while True:
         if not raw_url:
-            raw_url = input(Fore.CYAN + "Введите ссылку: " + Style.RESET_ALL).strip()
+            try:
+                raw_url = input(Fore.CYAN + "Введите ссылку: " + Style.RESET_ALL).strip()
+            except (KeyboardInterrupt, EOFError):
+                # Прерывание на запросе ссылки = выход из скрипта
+                print("\nРабота прервана.")
+                return
             if not raw_url:
                 continue
         else:
