@@ -559,7 +559,7 @@ def download_video(
 
             if is_subtitle_error and retriable_sub and attempt < MAX_RETRIES:
                 if "HTTP Error 429" in err_text or "Too Many Requests" in err_text:
-                    print(Fore.YELLOW + f"Слишком много запросов к субтитрам (429). Ждём 60 секунд..." + Style.RESET_ALL)
+                    print(Fore.YELLOW + "Слишком много запросов к субтитрам (429). Ждём 60 секунд..." + Style.RESET_ALL)
                     log_debug("Получен HTTP 429 при скачивании субтитров, увеличиваем паузу до 60 секунд.")
                     time.sleep(60)
                 else:
@@ -650,10 +650,10 @@ def download_video(
                                 print(Fore.YELLOW + f"\nАудиофайл {audio_part_file} был скачан полностью, переименован в {audio_final_file}." + Style.RESET_ALL)
                             # После переименования НЕ возвращаем, а продолжаем выполнение!
                         elif video_ok and not audio_ok and audio_id:
-                            print(Fore.YELLOW + f"\nВидео скачано, но аудиофайл ещё не завершён. Ожидание аудио..." + Style.RESET_ALL)
+                            print(Fore.YELLOW + "\nВидео скачано, но аудиофайл ещё не завершён. Ожидание аудио..." + Style.RESET_ALL)
                             log_debug("Видео скачано, аудио не завершено. Продолжаем попытки.")
                         elif not video_ok:
-                            print(Fore.YELLOW + f"\nВидео ещё не завершено. Ожидание..." + Style.RESET_ALL)
+                            print(Fore.YELLOW + "\nВидео ещё не завершено. Ожидание..." + Style.RESET_ALL)
                             log_debug("Видео не завершено. Продолжаем попытки.")
                         # Не возвращаем, чтобы цикл попыток продолжался!
                     except Exception as info_err:

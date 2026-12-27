@@ -176,7 +176,7 @@ def notify_pip_updates(force=False):
     else:
         messages = []
         ok = True
-        for dist, update_cmd in ((APP_NAME, f'pip install -U {APP_NAME}'),
+        for dist, update_cmd in ((APP_NAME, f'vdl -u (или pip install -U {APP_NAME})'),
                                  ('yt-dlp', 'pip install -U yt-dlp')):
             try:
                 installed = get_version(dist)
@@ -217,8 +217,13 @@ else:
     # pyppeteer = import_or_update('pyppeteer')
     ffmpeg = import_or_update('ffmpeg', 'ffmpeg-python')
 
+# Реэкспорт для остальных модулей (deps - единый шлюз сторонних импортов:
+# pip/legacy-обработка ошибок установки живёт здесь, в import_required/
+# import_or_update; прямые импорты yt_dlp/browser_cookie3 в других модулях
+# обошли бы её)
 from yt_dlp.utils import DownloadError
 from browser_cookie3 import BrowserCookieError
+__all__ = ['DownloadError', 'BrowserCookieError']
 from colorama import init, Fore, Style
 
 init(autoreset=True)  # Инициализация colorama и автоматический сброс цвета после каждого print

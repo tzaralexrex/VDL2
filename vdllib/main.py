@@ -202,7 +202,7 @@ def parse_args():
             "авторизацией (YouTube, VK и др.)."
         ),
         epilog=(
-            "обновление:  pip install -U rex.vdl  (движок: pip install -U yt-dlp)\n"
+            "обновление:  vdl -u — самообновление (движок: pip install -U yt-dlp)\n"
             "справка:     vdl --help ТЕМА — расширенная: full (весь README), cookie,\n"
             "             settings, install, keys, features, quickstart, lang, debug,\n"
             "             nys, ffmpeg, arch, links; без темы — этот экран\n"
@@ -219,6 +219,7 @@ def parse_args():
     parser.add_argument('--bestaudio', action='store_true', help='Использовать bestaudio')
     parser.add_argument('--settings', action='store_true', help='Интерактивный редактор настроек: ваши значения пишутся в settings.json (pip - в папке настроек rex.vdl, legacy - рядом с vdl.py) и применяются поверх значений по умолчанию из vdllib/config.py. Самостоятельная операция: после редактора скрипт завершается, ссылка в той же команде не используется')
     parser.add_argument('--version', '-v', action='store_true', help='Показать версию и режим запуска')
+    parser.add_argument('--update', '-u', action='store_true', help='Самообновление скрипта (pip — через pip, legacy — из репозитория GitHub); самостоятельная операция, после неё нужен перезапуск')
     parser.add_argument('--verbose', action='store_true',
                         help='Расширенный вывод: подсказки при работе, подробные описания опций в --settings, полный README в --help')
     # Свой --help (add_help=False): понимает тему — «vdl --help cookie»,
@@ -256,6 +257,8 @@ def parse_args():
             args.settings = True
         if arg.lower() == 'version':
             args.version = True
+        if arg.lower() == 'update':
+            args.update = True
         if arg.lower() == 'verbose':
             args.verbose = True
     # help без тире: «vdl help» — краткая справка, «vdl help cookie» — тема
@@ -351,6 +354,15 @@ def main():
     if getattr(args, 'version', False):
         mode_text = 'pip-установка' if RUN_MODE == 'pip' else 'legacy (запуск из исходников)'
         print(f"{APP_NAME} {app_version()} — режим: {mode_text}")
+        return
+
+    # --- Ключ --update/-u: самообновление скрипта (1.9.0). Самостоятельная
+    # операция (как --settings): обновляет файлы/пакет и завершается —
+    # запущенный процесс продолжает работать старым кодом, нужен перезапуск;
+    # ссылка в той же команде не используется ---
+    if getattr(args, 'update', False):
+        from .updater import run_update
+        run_update()
         return
 
     # --- Ключ --settings: интерактивный редактор настроек (оба режима;
@@ -877,7 +889,7 @@ def _session_loop(args, auto_mode, raw_url):
             entry = entries[first_idx - 1]
             entry_url = entry.get('url') or entry.get('webpage_url') or entry.get('id')
             if not entry_url:
-                print(Fore.RED + f"Не удалось получить ссылку для первого видео. Прерывание." + Style.RESET_ALL)
+                print(Fore.RED + "Не удалось получить ссылку для первого видео. Прерывание." + Style.RESET_ALL)
                 log_debug(f"Нет ссылки для первого видео {first_idx}")
                 return
             print(Fore.YELLOW + f"\n=== Видео {first_idx} из плейлиста (выбор параметров) ===" + Style.RESET_ALL)

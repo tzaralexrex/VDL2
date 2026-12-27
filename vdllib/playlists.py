@@ -219,7 +219,7 @@ def process_playlists(playlists, output_path, auto_mode, platform, args, cookie_
                 entry = pl["videos"][first_idx - 1]
                 entry_url = entry.get('url') or entry.get('webpage_url') or entry.get('id')
                 if not entry_url:
-                    print(Fore.RED + f"Не удалось получить ссылку для первого видео. Пропуск." + Style.RESET_ALL)
+                    print(Fore.RED + "Не удалось получить ссылку для первого видео. Пропуск." + Style.RESET_ALL)
                     continue
                 print(Fore.YELLOW + f"\n=== Видео {first_idx} из плейлиста '{pl_title}' (выбор параметров) ===" + Style.RESET_ALL)
                 try:
@@ -410,7 +410,7 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
                     entry = pl["videos"][first_idx - 1]
                     entry_url = entry.get('url') or entry.get('webpage_url') or entry.get('id')
                     if not entry_url:
-                        print(Fore.RED + f"Не удалось получить ссылку для первого видео. Пропуск." + Style.RESET_ALL)
+                        print(Fore.RED + "Не удалось получить ссылку для первого видео. Пропуск." + Style.RESET_ALL)
                     else:
                         print(Fore.YELLOW + f"\n=== Видео {first_idx} из плейлиста '{pl_title}' (выбор параметров) ===" + Style.RESET_ALL)
                         try:
@@ -541,7 +541,7 @@ def download_tasks(tasks):
             except DownloadError as e:
                 err_text = str(e).lower()
                 if is_video_unavailable_error(e):
-                    print(Fore.YELLOW + f"Видео недоступно (премьера/скрыто/удалено). Пропуск." + Style.RESET_ALL)
+                    print(Fore.YELLOW + "Видео недоступно (премьера/скрыто/удалено). Пропуск." + Style.RESET_ALL)
                     log_debug(f"Видео недоступно: {e}")
                     break
                 if ("cannot parse data" in err_text or
@@ -572,8 +572,6 @@ def download_tasks(tasks):
         # --- Fallback-поиск формата, если выбранный не найден ---
         video_id = task["video_id"]
         audio_id = task["audio_id"]
-        video_ext = None
-        audio_ext = None
 
         # Ищем видеоформат по format_id
         video_fmt = find_by_format_id(formats, video_id, is_video=True)
@@ -588,7 +586,6 @@ def download_tasks(tasks):
                 log_debug(f"Не найден подходящий видеоформат для {entry_url}")
                 continue
         video_id_final = video_fmt.get('format_id')
-        video_ext = video_fmt.get('ext', '')
 
         # Аналогично для аудио
         audio_fmt = None
@@ -604,7 +601,6 @@ def download_tasks(tasks):
                     print(Fore.YELLOW + f"Не найден подходящий аудиоформат для '{entry_info.get('title', entry_url)}'. Будет использован звук из видео." + Style.RESET_ALL)
             if audio_fmt:
                 audio_id_final = audio_fmt.get('format_id')
-                audio_ext = audio_fmt.get('ext', '')
 
         # --- Используем safe_title из task, если есть ---
         if "safe_title" in task:
@@ -651,4 +647,4 @@ def download_tasks(tasks):
                                 print(Fore.RED + f"Ошибка при переименовании субтитров: {e}" + Style.RESET_ALL)
                                 log_debug(f"Ошибка при переименовании субтитров: {e}")
         else:
-            print(Fore.RED + f"Ошибка при скачивании видео." + Style.RESET_ALL)
+            print(Fore.RED + "Ошибка при скачивании видео." + Style.RESET_ALL)

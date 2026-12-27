@@ -4,7 +4,6 @@
 
 import platform
 import subprocess
-import sys
 import traceback
 from pathlib import Path
 
@@ -229,7 +228,7 @@ def ask_output_filename(default_name, output_path, output_format, auto_mode=Fals
 
         print(f"\n{Fore.MAGENTA}Предлагаемое имя файла: {Fore.GREEN}{current_name}.{output_format}{Style.RESET_ALL}")
         if clipboard_copied:
-            print(Fore.YELLOW + f"(Имя файла скопировано в буфер обмена)" + Style.RESET_ALL)
+            print(Fore.YELLOW + "(Имя файла скопировано в буфер обмена)" + Style.RESET_ALL)
             clipboard_copied = False  # Показываем только один раз
 
         if auto_mode:
@@ -297,7 +296,7 @@ def ask_output_filename(default_name, output_path, output_format, auto_mode=Fals
                     return new_name
                 elif choice == '1':
                     current_name = new_name  # Устанавливаем новое имя для следующей итерации
-                    log_debug(f"Выбрано: ввести другое имя. Переход к следующей итерации.")
+                    log_debug("Выбрано: ввести другое имя. Переход к следующей итерации.")
                     continue  # Возвращаемся к началу цикла, чтобы запросить новое имя
                 else:  # '2' или любой другой некорректный ввод - добавляем индекс
                     idx = 1

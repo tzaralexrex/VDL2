@@ -179,7 +179,7 @@ def mux_mkv_with_subs_and_chapters(
     final_mkv = output_path_abs / f"{safe_output_name}_muxed.mkv"
     ffmpeg_cmd += ['-c', 'copy', str(final_mkv)]
 
-    print(Fore.YELLOW + f"\nВыполняется объединение дорожек и глав в MKV..." + Style.RESET_ALL)
+    print(Fore.YELLOW + "\nВыполняется объединение дорожек и глав в MKV..." + Style.RESET_ALL)
     try:
         subprocess.run(ffmpeg_cmd, check=True)
         print(Fore.GREEN + f"Файл успешно собран: {final_mkv}" + Style.RESET_ALL)

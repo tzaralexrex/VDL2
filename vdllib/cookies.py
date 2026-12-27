@@ -109,13 +109,11 @@ def _cookie_search_dirs():
 
 
 # Кэш универсального поиска на сеанс (сброс - reset_discovery_cache())
-_discovery_cache = {}
 _candidates_cache = {}
 
 
 def reset_discovery_cache():
     """Сбрасывает кэш универсального поиска кук (для тестов)."""
-    _discovery_cache.clear()
     _candidates_cache.clear()
 
 
@@ -295,40 +293,6 @@ def _cookie_candidates(platform, cookie_file):
     return result
 
 
-def discover_cookie_files():
-    """
-    Универсальный поиск куки-файлов (совместимая обёртка): первый файл
-    каждой платформы - самый свежий из discover_cookie_candidates().
-    """
-    if not _discovery_cache:
-        _discovery_cache.update(
-            {platform: paths[0] for platform, paths in discover_cookie_candidates().items()
-             if paths})
-    return dict(_discovery_cache)
-
-
-def resolve_cookie_file(platform: str, cookie_file: str) -> str:
-    """
-    Возвращает путь к куки-файлу платформы: последний файл, прошедший
-    проверку (cookies_last.json, репорт 2026-12-27), канонический файл
-    (как задан - legacy-совместимость) или первый найденный универсальным
-    поиском. Если найден «неканонический» файл - печатает, откуда взят.
-    """
-    last = get_last_working_cookie(platform)
-    if last:
-        print(Fore.CYAN + f"Куки для {platform.capitalize()}: используем последний рабочий файл {last}" + Style.RESET_ALL)
-        log_debug(f"resolve_cookie_file: последний рабочий файл кук: {last}")
-        return last
-    if Path(cookie_file).exists():
-        return cookie_file
-    discovered = discover_cookie_files().get(platform)
-    if discovered:
-        print(Fore.CYAN + f"Куки для {platform.capitalize()} найдены универсальным поиском: {discovered}" + Style.RESET_ALL)
-        log_debug(f"resolve_cookie_file: {cookie_file} не найден, взят {discovered} (универсальный поиск)")
-        return discovered
-    return cookie_file
-
-
 def default_cookie_path(platform: str) -> str:
     """Путь, куда сохраняются куки, полученные из браузера:
     legacy - каноническое имя рядом со скриптом (как раньше, задаёт
@@ -337,6 +301,7 @@ def default_cookie_path(platform: str) -> str:
     if IS_PIP and COOKIES_DIR:
         return str(Path(COOKIES_DIR) / f"cookies_{PLATFORM_FILE_KEYS.get(platform, platform)}.txt")
     return f"cookies_{PLATFORM_FILE_KEYS.get(platform, platform)}.txt"
+
 
 def _is_appbound_error(msg: str) -> bool:
     """True, если браузер не отдал куки из-за App-Bound Encryption (Chromium 127+)."""
@@ -596,8 +561,8 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
         'telegram': ['t.me', 'telegram.me'], 
     }
 
-    print(Fore.YELLOW + f"Примечание: Для автоматического получения куков из браузера (Chrome/Firefox), "
-          f"убедитесь, что он закрыт или неактивен." + Style.RESET_ALL)
+    print(Fore.YELLOW + "Примечание: Для автоматического получения куков из браузера (Chrome/Firefox), "
+          "убедитесь, что он закрыт или неактивен." + Style.RESET_ALL)
 
     # Получаем список доменов для текущей платформы
     domains = platform_domains.get(platform, [])
