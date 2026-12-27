@@ -10,7 +10,6 @@ from .logger import log_debug
 def check_url_exists(url):
     """
     Проверка наличия файла через HEAD-запрос
-    Поддержка: Windows, MacOS, Linux.
     """
     try:
         resp = requests.head(url, allow_redirects=True, timeout=7)
@@ -22,7 +21,6 @@ def check_url_exists(url):
 def clean_url_by_platform(platform: str, url: str) -> str:
     """
     Очищает и нормализует ссылку для указанной платформы (Facebook, VK и др.).
-    Поддержка: Windows, MacOS, Linux.
     """
     try:
         # Для Facebook — извлекаем ID видео по разным паттернам
@@ -75,7 +73,6 @@ def clean_url_by_platform(platform: str, url: str) -> str:
 def extract_platform_and_url(raw_url: str):
     """
     Определяет платформу по ссылке и возвращает (platform, cleaned_url).
-    Поддержка: Windows, MacOS, Linux.
     """
     # Очищаем входную ссылку от пробелов
     url = raw_url.strip()
@@ -110,7 +107,6 @@ def is_youtube_channel_url(url: str) -> bool:
     https://www.youtube.com/channel/UC...
     https://www.youtube.com/c/...
     но не содержит /playlists, /videos, /shorts, /live, /community и т.п.
-    Поддержка: Windows, MacOS, Linux.
     """
     channel_patterns = [
         r'^https?://(www\.)?youtube\.com/@[^/]+/?$',
@@ -125,14 +121,12 @@ def is_youtube_channel_url(url: str) -> bool:
 def is_youtube_playlists_url(url: str) -> bool:
     """
     Проверяет, является ли ссылка ссылкой на раздел плейлистов YouTube-канала.
-    Поддержка: Windows, MacOS, Linux.
     """
     return bool(re.match(r'^https?://(www\.)?youtube\.com/(c/|channel/|@)[^/]+/playlists/?$', url, re.I))
 
 def get_youtube_playlists_url(channel_url: str) -> str:
     """
     Возвращает ссылку на раздел плейлистов для данного канала.
-    Поддержка: Windows, MacOS, Linux.
     """
     if channel_url.endswith('/'):
         return channel_url + 'playlists'

@@ -2,10 +2,35 @@
 # Чистые хелперы: разбор выбора позиций, уникальные имена, пути
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 1926-2083)
 
+import platform
 import re
+import subprocess
 from pathlib import Path
 
 from .deps import Fore, Style
+
+
+def open_in_file_manager(path):
+    """
+    Открывает папку в системном файловом менеджере: проводник Windows
+    (os.startfile), Finder (open), Linux (xdg-open). Возвращает True,
+    если команда запуска прошла, False — при ошибке (нет графической
+    среды, менеджер не найден); вызывающая сторона тогда печатает путь.
+    """
+    folder = str(Path(path))
+    system = platform.system().lower()
+    try:
+        if system == 'windows':
+            import os
+            os.startfile(folder)  # есть только в Windows
+        elif system == 'darwin':
+            subprocess.Popen(['open', folder])
+        else:
+            subprocess.Popen(['xdg-open', folder])
+        return True
+    except Exception:
+        return False
+
 
 def parse_selection(selection, total):
     """
@@ -14,7 +39,6 @@ def parse_selection(selection, total):
     - Открытый конец (7-), в середине списка трактуется как диапазон до следующего числа
     - Проверка на ошибки диапазонов и номеров
     - Вывод предупреждений при ошибках
-    Поддержка: Windows, MacOS, Linux.
     """
     result = set()
     errors = []
@@ -83,7 +107,6 @@ def parse_selection(selection, total):
 def get_unique_filename(base_name, output_path, output_format):
     """
     Генерирует уникальное имя файла, если файл уже существует.
-    Поддержка: Windows, MacOS, Linux.
     """
     candidate = Path(output_path) / f"{base_name}.{output_format}"
     if not candidate.exists():
@@ -98,7 +121,6 @@ def get_unique_filename(base_name, output_path, output_format):
 def safe_join(base, *paths):
     """
     Безопасно объединяет пути, защищает от path-injection.
-    Поддержка: Windows, MacOS, Linux.
     """
     # Собирает путь и проверяет, что он внутри base
     joined = Path(base).resolve().joinpath(*paths).resolve()

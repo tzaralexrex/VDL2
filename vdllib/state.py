@@ -22,3 +22,6 @@ USER_SELECTED_OUTPUT_PATH = None       # Путь для сохранения
 USER_SAVE_SOURCE_URL = None           # Сохранять исходную ссылку в «Комментарий» файла (None = ещё не спрошено)
 USER_TERMINAL_MODE = False             # Все запросы в терминале (ключ -t/--terminal)
 USER_VERBOSE = False                   # Расширенный вывод (ключ --verbose, 1.4.0)
+COMPLETED_OUTPUTS = []                 # Папки успешно скачанных видео за сеанс (1.6.0:
+                                        # по этому списку при выходе задаётся вопрос
+                                        # об открытии папки - см. main._offer_open_outputs)

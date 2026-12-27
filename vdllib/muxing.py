@@ -14,7 +14,6 @@ from .logger import log_debug
 def save_chapters_to_file(chapters, path):
     """
     Сохраняет главы видео в файл ffmetadata для интеграции в MKV.
-    Поддержка: Windows, MacOS, Linux.
     """
     try:
         path = str(Path(path).resolve())
@@ -42,7 +41,6 @@ def set_comment_tag(filepath, comment):
     (для MKV это тег COMMENT, для MP4 атом ©cmt - отображается как
     «Комментарий» в свойствах Проводника Windows). Потоки копируются без
     перекодирования. Не менять файл, если комментарий пустой.
-    Поддержка: Windows, MacOS, Linux.
     """
     comment = (comment or "").strip()
     if not comment:
@@ -84,7 +82,6 @@ def mux_mkv_with_subs_and_chapters(
     Объединяет видео, субтитры и главы в итоговый MKV-файл.
     comment_url записывается в тег «Комментарий» (COMMENT) итогового MKV.
     Защищено от передачи None в операции с путями и от path-injection.
-    Поддержка: Windows, MacOS, Linux.
     """
     try:
         # Проверка и нормализация output_path
@@ -291,7 +288,6 @@ def check_mkv_integrity(filepath, expected_video_codec=None, expected_audio_code
     expected_sub_langs — список языков субтитров (['ru', 'en'] и т.д.)
     expected_chapters — True/False (ожидаются ли главы)
     Возвращает True, если всё соответствует, иначе False.
-    Поддержка: Windows, MacOS, Linux.
     """
     try:
         # show_chapters=None ffmpeg-python превращает в флаг -show-chapters:

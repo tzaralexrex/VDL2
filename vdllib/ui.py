@@ -19,7 +19,6 @@ elif state.system == "darwin":
 def wait_keys(wait_only_enter, enter_pressed, timeout):
     """
     Ожидает нажатие клавиши Enter или таймаут, поддерживает паузу по Space.
-    Поддержка: Windows, MacOS, Linux.
     """
     system = platform.system().lower()
     try:

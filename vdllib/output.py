@@ -36,7 +36,6 @@ def _read_last_dir():
     """
     Читает последнюю использованную папку из файла-памятки.
     Возвращает Path или None, если файла нет / папка не существует / запись битая.
-    Поддержка: Windows, MacOS, Linux.
     """
     try:
         f = _last_dir_path()
@@ -52,7 +51,6 @@ def _write_last_dir(folder):
     """
     Запоминает папку в файле-памятке (для следующих запусков в --terminal).
     Ошибки не критичны: подсказка по умолчанию просто не появится.
-    Поддержка: Windows, MacOS, Linux.
     """
     try:
         _last_dir_path().write_text(str(folder), encoding='utf-8')
@@ -64,7 +62,6 @@ def _default_terminal_folder():
     """
     Папка по умолчанию для терминального ввода пути: последняя использованная
     (из last_dir.txt), иначе InitialDir из config.py.
-    Поддержка: Windows, MacOS, Linux.
     """
     return _read_last_dir() or Path(InitialDir)
 
@@ -107,7 +104,6 @@ def select_output_folder(auto_mode=False):
     В терминальном режиме (ключ -t/--terminal) путь вводится в терминале,
     без tkinter-диалога: по умолчанию предлагается последняя использованная
     папка (запоминается в last_dir.txt), иначе InitialDir.
-    Поддержка: Windows, MacOS, Linux.
     """
     print("\n" + Fore.CYAN + "Выберите папку для сохранения видео" + Style.RESET_ALL)
     system = platform.system().lower()
@@ -177,7 +173,6 @@ def select_output_folder(auto_mode=False):
 def _select_output_folder_terminal():
     """
     Терминальный выбор папки: ввод пути с подсказкой последней использованной.
-    Поддержка: Windows, MacOS, Linux.
     """
     while True:
         default_folder = _default_terminal_folder()
@@ -212,7 +207,6 @@ def _select_output_folder_terminal():
 def ask_output_filename(default_name, output_path, output_format, auto_mode=False):
     """
     Запрашивает имя файла, проверяет существование и предлагает варианты при совпадении.
-    Поддержка: Windows, MacOS, Linux.
     """
     current_name = default_name
     log_debug(f"Предлагаемое имя файла (по умолчанию): {default_name}")
@@ -324,7 +318,6 @@ def ask_output_format(default_format, auto_mode=False, subtitle_options=None, ha
     """
     Запрашивает у пользователя желаемый выходной формат файла.
     Если выбраны встроенные субтитры или главы, по умолчанию предлагается mkv.
-    Поддержка: Windows, MacOS, Linux.
     """
     formats = ['mp4', 'mkv', 'avi', 'webm']
     

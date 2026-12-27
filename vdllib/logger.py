@@ -25,7 +25,7 @@ debug_file_initialized = False  # Флаг инициализации файла
 
 def log_file_path() -> Path:
     """Фактический абсолютный путь к файлу журнала debug.log.
-    Поддержка: Windows, MacOS, Linux."""
+    """
     if cfg.LOG_DIR:
         return Path(cfg.LOG_DIR).expanduser() / cfg.DEBUG_FILE
     return Path(cfg.DEBUG_FILE)
@@ -34,7 +34,6 @@ def log_file_path() -> Path:
 def log_debug(message):
     """
     Записывает сообщение в файл журнала отладки, если DEBUG включён.
-    Поддержка: Windows, MacOS, Linux.
     """
     global debug_file_initialized
 

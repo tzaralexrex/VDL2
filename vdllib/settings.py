@@ -10,7 +10,6 @@
 # vdl.py (settings.json в .gitignore).
 #
 # Файл содержит только разрешённые ключи (config.EDITABLE_SETTINGS).
-# Поддержка: Windows, MacOS, Linux.
 
 import json
 from pathlib import Path
@@ -127,7 +126,6 @@ def update_setting(key, value, path=SETTINGS_FILE):
     файла (вернётся значение по умолчанию из config.py).
     Используется командами «vdl --log size set / name set / path set»
     (1.5.0). Возвращает список применённых ключей.
-    Поддержка: Windows, MacOS, Linux.
     """
     data = read_settings_file(path)
     if not isinstance(data, dict):
@@ -185,7 +183,6 @@ def interactive_edit(path=SETTINGS_FILE, verbose=False):
     Работает в обоих режимах (унификация 1.1.0); значения по умолчанию
     остаются в vdllib/config.py, файл перекрывает их поверх.
     verbose (--verbose) - печатать подробные описания опций (1.4.0).
-    Поддержка: Windows, MacOS, Linux.
     """
     mode_hint = ''
     if RUN_MODE != 'pip':

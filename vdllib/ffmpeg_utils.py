@@ -19,7 +19,6 @@ def detect_ffmpeg_path():
     """
     Ищет ffmpeg (ffmpeg.exe для Windows, ffmpeg для MacOS/Linux) в локальной папке и в системном PATH.
     Возвращает путь к ffmpeg или None. Результат кэшируется на сеанс.
-    Поддержка: Windows, MacOS, Linux.
     """
     global _FFMPEG_PATH, _FFMPEG_SEARCHED
     if _FFMPEG_SEARCHED:
@@ -51,7 +50,6 @@ def ffmpeg_exec():
     сборка MKV падала с FileNotFoundError. Если ffmpeg не найден вовсе,
     возвращается 'ffmpeg' - subprocess возьмёт его из PATH и выдаст
     понятную ошибку FileNotFoundError.
-    Поддержка: Windows, MacOS, Linux.
     """
     p = detect_ffmpeg_path()
     return str(p) if p else "ffmpeg"
@@ -59,7 +57,6 @@ def ffmpeg_exec():
 def ffprobe_exec():
     """
     Полный путь к ffprobe: ищем рядом с найденным ffmpeg, иначе 'ffprobe' из PATH.
-    Поддержка: Windows, MacOS, Linux.
     """
     p = detect_ffmpeg_path()
     if p:

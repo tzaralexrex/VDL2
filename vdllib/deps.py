@@ -40,7 +40,6 @@ from packaging.version import parse as parse_version
 def import_or_update(module_name, pypi_name=None, min_version=None, force_check=False):
     """
     Импортирует модуль, при необходимости устанавливает или обновляет его до актуальной версии с PyPI.
-    Поддержка: Windows, MacOS, Linux.
     :param module_name: имя для importlib.import_module
     :param pypi_name: имя пакета на PyPI (если отличается)
     :param min_version: минимальная версия (опционально)
@@ -114,7 +113,6 @@ def import_required(module_name, pypi_name=None):
     pip-режим: просто импортирует модуль; при отсутствии печатает подсказку
     по переустановке пакета и завершает работу. Никаких установок и сетевых
     проверок - за состав и свежесть зависимостей отвечает pip.
-    Поддержка: Windows, MacOS, Linux.
     """
     pypi_name = pypi_name or module_name
     try:
@@ -161,7 +159,6 @@ def notify_pip_updates(force=False):
     (кэш TECH_DIR/update_check.json; неудачная попытка - раз в час),
     сохранённое уведомление напоминает о себе при каждом запуске, пока
     пользователь не обновится. legacy-режим и CHECK_VER=0 выходят сразу.
-    Поддержка: Windows, MacOS, Linux.
     """
     if RUN_MODE != 'pip' or not CHECK_VER:
         return

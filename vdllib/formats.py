@@ -142,7 +142,6 @@ def _track_label(f, kind):
 def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
     """
     Позволяет выбрать видео- и аудиоформат из списка доступных.
-    Поддержка: Windows, MacOS, Linux.
     Возвращает кортеж с параметрами формата:
         (video_id, audio_id|None,
          desired_ext, video_ext, audio_ext,
@@ -368,7 +367,6 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
 def find_by_format_id(formats, fmt_id, is_video=True):
     """
     Ищет формат по format_id среди доступных.
-    Поддержка: Windows, MacOS, Linux.
     """
     for f in formats:
         if f.get('format_id') == fmt_id:
@@ -381,7 +379,6 @@ def find_by_format_id(formats, fmt_id, is_video=True):
 def get_compatible_exts(ext):
     """
     Возвращает совместимые расширения для контейнера.
-    Поддержка: Windows, MacOS, Linux.
     """
     compat = {
         'mp4':  {'mp4', 'm4a'},
@@ -395,7 +392,6 @@ def get_compatible_exts(ext):
 def find_best_video(formats, ref_ext):
     """
     Ищет лучший видеоформат по расширению.
-    Поддержка: Windows, MacOS, Linux.
     """
     # Сначала ищем лучший mp4
     mp4_candidates = [f for f in formats if f.get('vcodec') != 'none' and f.get('ext', '').lower() == 'mp4']
@@ -415,7 +411,6 @@ def find_best_audio(formats, ref_ext):
     """
     Ищет лучший аудиоформат по расширению.
     При наличии оригинальной дорожки предпочитает её переводам.
-    Поддержка: Windows, MacOS, Linux.
     """
     audio_pool = [f for f in formats if f.get('acodec') != 'none' and f.get('vcodec') == 'none']
     kinds = classify_audio_tracks(audio_pool)
@@ -457,7 +452,6 @@ def build_fallback_chain(video_fmt, audio_fmt=None, all_formats=None):
       6. сеть-спасатель: b[height<=H] → b.
     Порядок фильтров аудио: язык важнее контейнера после комбинированного
     фильтра — лучше правильная дорожка в другом контейнере, чем перевод.
-    Поддержка: Windows, MacOS, Linux.
     """
     all_formats = list(all_formats or [])
     combos = []

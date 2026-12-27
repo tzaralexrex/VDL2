@@ -18,7 +18,7 @@ from .deps import DownloadError, Fore, Style, notify_pip_updates, yt_dlp
 from .downloader import download_video, fallback_download
 from .ffmpeg_utils import detect_ffmpeg_path
 from .formats import choose_format, find_best_audio, find_best_video, find_by_format_id
-from .fs_utils import get_unique_filename, parse_selection
+from .fs_utils import get_unique_filename, open_in_file_manager, parse_selection
 from .logger import log_debug, log_file_path
 from .logs import LOG_SUBCOMMANDS, check_log_size_on_start, run_log_command
 from .modes import APP_NAME, RUN_MODE, SETTINGS_FILE, app_version
@@ -69,7 +69,6 @@ def _load_readme_text():
     Текст README.md для --help ТЕМА: в исходниках/legacy — файл рядом с
     пакетом; в pip-установке — описание пакета из METADATA (readme из
     pyproject попадает в METADATA при сборке колеса). None — не найдено.
-    Поддержка: Windows, MacOS, Linux.
     """
     for cand in (Path(__file__).resolve().parent.parent / 'README.md',
                  Path(__file__).resolve().parent / 'README.md'):
@@ -129,7 +128,6 @@ def _print_paginated(text):
     """
     Постраничный вывод с паузами «Enter — дальше, q — выход». Паузы только
     в интерактивном терминале; в пайпах/тестах (не-tty) — сразу всё.
-    Поддержка: Windows, MacOS, Linux.
     """
     lines = text.splitlines()
     try:
@@ -156,7 +154,7 @@ def _show_help_topic(topic, parser):
     Расширенная справка (1.4.0): '' — краткая справка argparse; 'full' —
     весь README постранично; тема — раздел README (cookie, settings,
     install, ...); неизвестная тема — список доступных тем.
-    Завершает процесс с кодом 0. Поддержка: Windows, MacOS, Linux.
+    Завершает процесс с кодом 0.
     """
     if not topic:
         parser.print_help()
@@ -189,7 +187,6 @@ def _show_help_topic(topic, parser):
 def parse_args():
     """
     Парсит аргументы командной строки.
-    Поддержка: Windows, MacOS, Linux.
     """
     parser = argparse.ArgumentParser(
         prog='vdl',
@@ -318,7 +315,6 @@ def _hard_exit(signum, frame):
     выход из любой точки работы. SystemExit — BaseException, обычные
     «except Exception» внутри vdllib его не перехватывают, finally-блоки
     при раскрутке стека выполняются.
-    Поддержка: Windows, MacOS, Linux.
     """
     print("\n" + Fore.YELLOW + "Работа прервана." + Style.RESET_ALL)
     sys.exit(0)
@@ -328,7 +324,6 @@ def _install_hard_exit():
     """
     Регистрирует немедленное прерывание работы: Ctrl+Break (Windows-терминал),
     Ctrl+\\ (Linux, MacOS). Дополняет Ctrl+C (см. _session_loop).
-    Поддержка: Windows, MacOS, Linux.
     """
     if hasattr(signal, 'SIGBREAK'):
         signal.signal(signal.SIGBREAK, _hard_exit)
@@ -340,7 +335,6 @@ def main():
     """
     Главная функция: запускает обработку, парсинг, скачивание.
     Весь пользовательский ввод и основной цикл работы.
-    Поддержка: Windows, MacOS, Linux.
     """
 
     # Жёсткое прерывание Ctrl+Break/Ctrl+\ из любой точки (задача 2026-12-26)
@@ -437,6 +431,41 @@ def main():
             raw_url = None
 
 
+def _note_completed_output():
+    """
+    Фиксирует успешно скачанное видео за сеанс (1.6.0): папка попадает
+    в state.COMPLETED_OUTPUTS — по этому списку _offer_open_outputs
+    при завершении работы предлагает открыть папку с результатами.
+    """
+    if state.USER_SELECTED_OUTPUT_PATH:
+        state.COMPLETED_OUTPUTS.append(state.USER_SELECTED_OUTPUT_PATH)
+
+
+def _offer_open_outputs(auto_mode=False):
+    """
+    Вопрос при завершении сеанса (1.6.0): открыть папку со скачанными
+    видео (Enter/y/1 — открыть, любое другое — просто выйти). Задаётся
+    только в интерактивном режиме: с --terminal (удалённая консоль) и
+    в --auto (режим без вопросов) скрипт завершается сразу, как раньше.
+    """
+    if auto_mode or state.USER_TERMINAL_MODE or not state.COMPLETED_OUTPUTS:
+        return
+    folder = state.COMPLETED_OUTPUTS[-1]
+    n = len(state.COMPLETED_OUTPUTS)
+    tail = f" ({n} видео за сеанс)" if n > 1 else ""
+    try:
+        ans = input(
+            Fore.CYAN
+            + f"\nОткрыть папку со скачанным видео{tail}?\n{folder}\n"
+            + "(Enter/y/1 — открыть, любое другое — выйти): "
+            + Style.RESET_ALL
+        ).strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        return
+    if ans in ('', 'y', 'yes', 'д', 'да', '1'):
+        open_in_file_manager(folder)
+
+
 def _session_loop(args, auto_mode, raw_url):
     """
     Один интерактивный сеанс: запрос ссылки у пользователя и полный цикл
@@ -444,7 +473,6 @@ def _session_loop(args, auto_mode, raw_url):
     на запросе ссылки («Работа прервана»); Ctrl+C во время обработки
     выкидывает KeyboardInterrupt наверх — обёртка в main() перезапускает
     сеанс со сбросом ссылки.
-    Поддержка: Windows, MacOS, Linux.
     """
     if state.USER_VERBOSE:
         print(Fore.CYAN + "Подсказка: YouTube, VK, Rutube, Vimeo, Facebook, Telegram и другие сайты yt-dlp; пустой ввод — переспросить; Ctrl+C — выход." + Style.RESET_ALL)
@@ -455,6 +483,7 @@ def _session_loop(args, auto_mode, raw_url):
             except (KeyboardInterrupt, EOFError):
                 # Прерывание на запросе ссылки = выход из скрипта
                 print("\nРабота прервана.")
+                _offer_open_outputs(auto_mode)
                 return
             if not raw_url:
                 continue
@@ -914,6 +943,7 @@ def _session_loop(args, auto_mode, raw_url):
                 downloaded_file = None
             if downloaded_file:
                 print(Fore.GREEN + f"Видео {first_idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
+                _note_completed_output()
             else:
                 print(Fore.RED + f"Ошибка при скачивании видео {first_idx}." + Style.RESET_ALL)
 
@@ -972,6 +1002,7 @@ def _session_loop(args, auto_mode, raw_url):
                     )
                     if downloaded_file:
                         print(Fore.GREEN + f"Видео {idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
+                        _note_completed_output()
                     else:
                         print(Fore.RED + f"Ошибка при скачивании видео {idx}." + Style.RESET_ALL)
 
@@ -1158,6 +1189,7 @@ def _session_loop(args, auto_mode, raw_url):
                     )
                     if downloaded_file:
                         print(Fore.GREEN + f"Видео {idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
+                        _note_completed_output()
                     else:
                         print(Fore.RED + f"Ошибка при скачивании видео {idx}." + Style.RESET_ALL)
 
@@ -1328,6 +1360,7 @@ def _session_loop(args, auto_mode, raw_url):
             downloaded_file = None
         if downloaded_file:
             print(Fore.GREEN + f"\nВидео успешно скачано: {downloaded_file}" + Style.RESET_ALL)
+            _note_completed_output()
             # --- Переименование автоматических субтитров с .auto ---
             if subtitle_download_options:
                 auto_suffix = subtitle_download_options.get('add_auto_suffix', True)
@@ -1398,7 +1431,6 @@ def _session_loop(args, auto_mode, raw_url):
 
 # Запуск модулем "python -m vdllib.main" - запасной путь, если консольная
 # команда vdl не нашлась в PATH после установки (актуально для mac/linux,
-# где pip кладёт скрипты в пользовательский bin). Поддержка: Windows,
-# MacOS, Linux.
+# где pip кладёт скрипты в пользовательский bin).
 if __name__ == '__main__':
     main()

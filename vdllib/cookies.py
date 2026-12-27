@@ -123,7 +123,6 @@ def discover_cookie_files():
     при неудаче - по имени. Возвращает словарь {платформа: путь} первого
     найденного файла каждой платформы; канонические имена (cookies_yt.txt и
     т.п.) в одной папке имеют приоритет над произвольными.
-    Поддержка: Windows, MacOS, Linux.
     """
     if _discovery_cache:
         return dict(_discovery_cache)
@@ -153,7 +152,6 @@ def resolve_cookie_file(platform: str, cookie_file: str) -> str:
     Возвращает путь к куки-файлу платформы: канонический файл (как задан -
     legacy-совместимость) или первый найденный универсальным поиском.
     Если найден «неканонический» файл - печатает, откуда взят.
-    Поддержка: Windows, MacOS, Linux.
     """
     if Path(cookie_file).exists():
         return cookie_file
@@ -235,7 +233,6 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None,
     Если test_url не задан, используется главная страница платформы.
     return_reason=True: возвращает (bool, причина_отказа|None) - нужно,
     чтобы отличить просроченную авторизацию от сетевого сбоя.
-    Поддержка: Windows, MacOS, Linux.
     """
     # --- Быстрая проверка формата: JSON-экспорты yt-dlp не читает ---
     try:
@@ -286,7 +283,6 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None,
 def save_cookies_to_netscape_file(cj: http.cookiejar.CookieJar, filename: str):
     """
     Сохраняет объект CookieJar в файл Netscape-формата, который может быть использован yt-dlp.
-    Поддержка: Windows, MacOS, Linux.
     """
     try:
         # Создаём объект MozillaCookieJar для сохранения в Netscape-формате
@@ -320,7 +316,6 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
     поднимается CookieAuthFatalError - вызывающий должен остановить пакетную
     обработку с подсказкой, а не перебирать видео с заведомо нерабочими куками.
     Safari на MacOS не поддерживается.
-    Поддержка: Windows, MacOS, Linux.
     """
     # 0. Универсальный поиск: канонический файл, а если его нет - любой
     # *.txt с "cookie" в имени из папок пользователя (Загрузки, Документы,

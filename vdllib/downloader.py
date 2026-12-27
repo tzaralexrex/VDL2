@@ -10,6 +10,7 @@ import traceback
 from glob import glob
 from pathlib import Path
 
+from . import state
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES
 from .cookies import get_cookies_for_platform
 from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, yt_dlp
@@ -25,7 +26,6 @@ from .video_info import get_video_info
 def fallback_download(url):
     """
     Fallback-скачивание: попытка автоматического поиска видео на странице.
-    Поддержка: Windows, MacOS, Linux.
     """
     print("\n" + Fore.YELLOW + "[Fallback] yt-dlp не поддерживает этот сайт. Будет предпринята попытка автоматического поиска видео на странице..." + Style.RESET_ALL)
     log_debug(f"[Fallback] Запуск fallback-скачивания для URL: {url}")
@@ -212,6 +212,9 @@ def fallback_download(url):
                     log_debug(f"[Fallback] Ошибка при скачивании {abs_link}: {e}")
 
             print(Fore.CYAN + "\nСкачивание завершено." + Style.RESET_ALL)
+            # Папка результатов для вопроса при выходе (1.6.0): fallback
+            # качает с outtmpl без папки - файлы оказываются в текущей
+            state.COMPLETED_OUTPUTS.append(str(Path.cwd()))
             return
         
         if not video_links:
@@ -269,7 +272,6 @@ def build_format_string(video_id, audio_id=None, video_fmt=None, audio_fmt=None,
     селекторы yt-dlp (ba[ext=…][language^=…], bv[height<=…]) → b-сеть
     (см. formats.build_fallback_chain). Без словарей — прежнее поведение:
     «точный id → обычный базовый itag».
-    Поддержка: Windows, MacOS, Linux.
     """
     if video_fmt is not None and (audio_id is None or audio_fmt is not None):
         return build_fallback_chain(video_fmt, audio_fmt=audio_fmt, all_formats=all_formats or [])
@@ -298,7 +300,7 @@ def _download_subtitles_manually(info, subtitle_options, output_path, output_nam
     так что мусорный ext возвращается даже после санитайза менюшного info.
     Повторяет логику process_subtitles yt-dlp: вложенные субтитры приоритетнее
     автоматических, запрошенный формат приоритетнее последней записи ('best').
-    Возвращает список путей записанных файлов. Поддержка: Windows, MacOS, Linux.
+    Возвращает список путей записанных файлов.
     """
     if not info or not subtitle_options:
         return []

@@ -28,7 +28,6 @@ def print_playlist_paginated(entries, page_size=PAGE_SIZE, timeout=PAGE_TIMEOUT,
     Если нажата Space — таймер останавливается, ждём только Enter.
     После полного вывода спрашивает, сохранить ли список в файл.
     Возвращает путь к сохранённому файлу списка (или None).
-    Поддержка: Windows, MacOS, Linux.
     """
     log_debug(f"print_playlist_paginated: entries_count={len(entries)}, title={playlist_title}")
     total = len(entries)
@@ -100,7 +99,6 @@ def expand_channel_entries(entries, platform, cookie_file_to_use, level=0):
     """
     Рекурсивно раскрывает только разделы/плейлисты, но НЕ делает запросов к каждому видео.
     Возвращает список элементов, где каждый — это видео (url/id/title), но без подробной info.
-    Поддержка: Windows, MacOS, Linux.
     """
     expanded = []
     indent = "  " * level
@@ -125,7 +123,6 @@ def expand_channel_entries(entries, platform, cookie_file_to_use, level=0):
 def has_nested_playlists(pls):
     """
     Проверяет, есть ли вложенные плейлисты.
-    Поддержка: Windows, MacOS, Linux.
     """
     return any(pl.get("sub_playlists") for pl in pls)
 
@@ -133,7 +130,6 @@ def collect_playlists(entries, platform, cookie_file_to_use, level=0):
     """
     Рекурсивно строит структуру: [{title, videos, sub_playlists}]
     Корректно различает настоящие видео и плейлисты для YouTube /playlists.
-    Поддержка: Windows, MacOS, Linux.
     """
     log_debug(f"collect_playlists: level={level}, entries_count={len(entries)}")
     playlists = []
@@ -185,7 +181,6 @@ def collect_playlists(entries, platform, cookie_file_to_use, level=0):
 def process_playlists(playlists, output_path, auto_mode, platform, args, cookie_file_to_use, parent_path=""):
     """
     Обрабатывает плейлисты: выводит, спрашивает, запускает скачивание.
-    Поддержка: Windows, MacOS, Linux.
     """
     for pl in playlists:
         pl_title = pl["title"] or "playlist"
@@ -354,7 +349,6 @@ def process_playlists(playlists, output_path, auto_mode, platform, args, cookie_
 def print_playlists_tree(playlists, level=0):
     """
     Выводит дерево плейлистов с вложенностью.
-    Поддержка: Windows, MacOS, Linux.
     """
     log_debug(f"print_playlists_tree: level={level}, playlists_count={len(playlists)}")
     for pl in playlists:
@@ -367,7 +361,6 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
     """
     Рекурсивно собирает пользовательские выборы по всем плейлистам.
     Возвращает список задач на скачивание: [{folder, entry, параметры...}]
-    Поддержка: Windows, MacOS, Linux.
     """
     if selected_video_ids is None:
         selected_video_ids = {}
@@ -532,7 +525,6 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
 def download_tasks(tasks):
     """
     Выполняет скачивание по списку задач, собранных collect_user_choices_for_playlists.
-    Поддержка: Windows, MacOS, Linux.
     """
     for task in tasks:
         entry = task["entry"]

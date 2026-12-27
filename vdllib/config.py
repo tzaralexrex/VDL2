@@ -89,7 +89,6 @@ def apply_settings_file(path=SETTINGS_FILE):
     settings.json перекрывает их. Возвращает список применённых ключей.
     Ошибки чтения не роняют запуск - настройки просто не применяются,
     причина пишется в stdout.
-    Поддержка: Windows, MacOS, Linux.
     """
     path = Path(path)
     if not path.is_file():

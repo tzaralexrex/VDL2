@@ -21,18 +21,16 @@
 Стартовая проверка check_log_size_on_start(): если при запуске журнал
 больше LOG_MAX_SIZE МБ - предупреждение и выбор (d - удалить,
 r - переименовать, Enter - оставить); в --auto - только предупреждение.
-Поддержка: Windows, MacOS, Linux.
 """
 
-import platform
 import re
-import subprocess
 from datetime import datetime
 from pathlib import Path
 
 from . import config as cfg
 from . import logger
 from .deps import Fore, Style
+from .fs_utils import open_in_file_manager
 from .modes import SETTINGS_FILE
 from .settings import update_setting
 
@@ -113,7 +111,7 @@ def _select_log_folder(terminal):
     как у выбора папки видео, но с начальной папкой журнала и БЕЗ записи
     в InitialDir/last_dir.txt - папки видео и журнала не связаны);
     в --terminal или без графической среды - ввод пути в терминале.
-    None - отмена. Поддержка: Windows, MacOS, Linux.
+    None - отмена.
     """
     current = logger.log_file_path().resolve().parent
     if not terminal:
@@ -271,18 +269,10 @@ def _cmd_view(arg):
 def _cmd_open():
     """Открыть папку журнала в системном файловом менеджере."""
     folder = str(logger.log_file_path().resolve().parent)
-    system = platform.system().lower()
-    try:
-        if system == 'windows':
-            import os
-            os.startfile(folder)  # только Windows
-        elif system == 'darwin':
-            subprocess.Popen(['open', folder])
-        else:
-            subprocess.Popen(['xdg-open', folder])
+    if open_in_file_manager(folder):
         print(f"Открываю папку журнала: {folder}")
-    except Exception as e:
-        print(Fore.YELLOW + f"[!] Не удалось открыть папку: {e}" + Style.RESET_ALL)
+    else:
+        print(Fore.YELLOW + "[!] Не удалось открыть папку (нет графической среды?)." + Style.RESET_ALL)
         print(f"Папка журнала: {folder}")
 
 
@@ -305,7 +295,6 @@ def run_log_command(params, terminal=False):
     Обрабатывает ключ --log/--logs: params - список из командной строки
     (подкоманда и, возможно, параметр). Печатает результат и возвращается;
     вызывающая сторона (main) после этого завершается, если ссылки нет.
-    Поддержка: Windows, MacOS, Linux.
     """
     params = [str(p) for p in (params or [])]
     sub = params[0].lower() if params else ''
@@ -358,7 +347,7 @@ def check_log_size_on_start(auto=False):
     LOG_MAX_SIZE МБ - предупреждение; интерактивно: d - удалить,
     r - переименовать (старый сохранится), Enter - оставить.
     В авто-режиме (--auto) вопросов нет - только предупреждение.
-    LOG_MAX_SIZE=0 - проверка выключена. Поддержка: Windows, MacOS, Linux.
+    LOG_MAX_SIZE=0 - проверка выключена.
     """
     lim = _limit_mb()
     if lim <= 0:

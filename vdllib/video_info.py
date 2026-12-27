@@ -74,7 +74,7 @@ def _sanitize_subtitles(info):
     чистить надо источник (info), а не только наш subtitlesformat. ext
     восстанавливаем по расширению в URL; если URL не содержит узнаваемого —
     'vtt' (VK и большинство CDN отдают WebVTT). Записи без url и без data
-    бесполезны и удаляются. Поддержка: Windows, MacOS, Linux.
+    бесполезны и удаляются.
     """
     for key in ('subtitles', 'automatic_captions'):
         tracks = info.get(key)
@@ -126,7 +126,6 @@ def get_video_info(url, platform, cookie_file_path=None, cookiesfrombrowser=None
     получает от веб-клиента лишь сторборды («Only images are available»),
     тогда как без куков публичные потоки отдаются. После первого требования
     куков в сеансе остальные YouTube-URL запрашиваются сразу с куками.
-    Поддержка: Windows, MacOS, Linux.
     """
     global _YT_NEEDS_COOKIES
     log_debug(f"get_video_info: Итоговая платформа: {platform}, URL: {url}")
@@ -273,7 +272,6 @@ def _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser
 def is_video_unavailable_error(err):
     """
     Проверяет, относится ли ошибка к недоступности видео (премьера, удалено, скрыто и т.п.)
-    Поддержка: Windows, MacOS, Linux.
     """
     err_text = str(err).lower()
     return any(x in err_text for x in [
@@ -286,7 +284,6 @@ def is_video_unavailable_error(err):
 def safe_get_video_info(url: str, platform: str, cookie_file_to_use=None):
     """
     Безопасно получает информацию о видео, пробует разные куки и режимы.
-    Поддержка: Windows, MacOS, Linux.
     """
     if platform == "youtube" and not cookie_file_to_use:
         # YouTube без куки-файла: обычное извлечение. Generic-цикл с

@@ -34,7 +34,6 @@ SAFE_SUB_EXT_RE = re.compile(r'^[a-z0-9]{1,5}$')
 def ask_and_select_subtitles(info, auto_mode=False):
     """ 
     Обрабатывает наличие вложенных и автоматических субтитров, формирует выбор пользователя
-    Поддержка: Windows, MacOS, Linux.
     Запрашивает у пользователя выбор субтитров и их формата.
     Возвращает словарь с параметрами загрузки субтитров.
     """
@@ -201,7 +200,6 @@ def ask_and_select_subtitles(info, auto_mode=False):
 def parse_time_to_ms(t: str) -> int:
     """
     Преобразует строку времени SRT в миллисекунды.
-    Поддержка: Windows, MacOS, Linux.
     """
     h, m, s_ms = t.split(":")
     s, ms = s_ms.split(",")
@@ -210,7 +208,6 @@ def parse_time_to_ms(t: str) -> int:
 def ms_to_srt_time(ms: int) -> str:
     """
     Преобразует миллисекунды в строку времени SRT.
-    Поддержка: Windows, MacOS, Linux.
     """
     if ms < 0:
         ms = 0
@@ -225,7 +222,6 @@ def ms_to_srt_time(ms: int) -> str:
 def parse_srt(path: str) -> List[Caption]:
     """
     Парсит SRT-файл, возвращает список Caption.
-    Поддержка: Windows, MacOS, Linux.
     """
     with open(path, "r", encoding="utf-8") as f:
         content = f.read()
@@ -245,7 +241,6 @@ def parse_srt(path: str) -> List[Caption]:
 def normalize_by_pairs_strict(caps: List[Caption]) -> List[Caption]:
     """
     Нормализует субтитры: убирает перекрытия, объединяет блоки.
-    Поддержка: Windows, MacOS, Linux.
     """
     out: List[Caption] = []
     i = 0
@@ -302,7 +297,6 @@ def normalize_by_pairs_strict(caps: List[Caption]) -> List[Caption]:
 def write_srt(path: str, caps: List[Caption]):
     """
     Записывает список Caption в SRT-файл.
-    Поддержка: Windows, MacOS, Linux.
     """
     with open(path, "w", encoding="utf-8") as f:
         for i, c in enumerate(caps, start=1):
@@ -311,7 +305,6 @@ def write_srt(path: str, caps: List[Caption]):
 def normalize_srt_file(inp: str, overwrite: bool = True, backup: bool = False):
     """
     Нормализует SRT-файл, создаёт резервную копию при необходимости.
-    Поддержка: Windows, MacOS, Linux.
     """
     if not Path(inp).exists():
         print(f"Input file not found: {inp}")
