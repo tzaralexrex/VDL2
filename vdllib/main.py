@@ -17,7 +17,7 @@ from . import config as cfg
 from . import state
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_TG, COOKIES_VI, COOKIES_VK, COOKIES_YT, DEBUG, MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
 from .cookies import CookieAuthFatalError, get_cookies_for_platform
-from .deps import DownloadError, Fore, Style, find_js_runtime, notify_pip_updates, yt_dlp
+from .deps import DownloadError, Fore, Style, js_runtime_description, notify_pip_updates, yt_dlp
 from .downloader import download_video, fallback_download
 from .ffmpeg_utils import detect_ffmpeg_path
 from .formats import choose_format, find_best_audio, find_best_video, find_by_format_id
@@ -442,6 +442,15 @@ def main():
             # и возврат после обработанной ссылки, и «Работа прервана».)
             _offer_open_outputs(auto_mode)
             break
+        except CookieAuthFatalError as e:
+            # Рабочих кук нет, авторизация обязательна: чистое завершение с
+            # подсказкой вместо трейсбека в терминал (репорт 2026-12-27:
+            # Python печатал стек вызовов поверх инструкции по кукам);
+            # скачанное ранее по-прежнему предлагаем открыть
+            print("\n" + Fore.YELLOW + str(e) + Style.RESET_ALL + "\n")
+            log_debug(f"CookieAuthFatalError: завершение с подсказкой:\n{e}")
+            _offer_open_outputs(auto_mode)
+            break
         except (KeyboardInterrupt, EOFError):
             print("\n" + Fore.YELLOW + "Прервано — возврат к вводу ссылки (Ctrl+C на запросе ссылки — выход)." + Style.RESET_ALL)
             log_debug("Прерывание Ctrl+C во время обработки: возврат к вводу ссылки")
@@ -498,8 +507,10 @@ def _log_session_header(args, ffmpeg_path):
     yt_dlp_ver = getattr(getattr(yt_dlp, 'version', None), '__version__', '?')
     log_debug(f"Окружение: Python {py}, {platform.system()} {platform.release()}, yt-dlp {yt_dlp_ver}")
     try:
-        js = find_js_runtime() or {}
-        js_txt = ', '.join(f"{name} ({data.get('path')})" for name, data in js.items()) if js else 'не найден'
+        # find_js_runtime осознанно возвращает None и когда рантаймов нет, и
+        # когда deno в PATH (yt-dlp находит его сам) - для журнала отдельный
+        # обход (репорт 2026-12-27: шапка писала «не найден» при работающем deno)
+        js_txt = js_runtime_description()
     except Exception:
         js_txt = 'не найден'
     log_debug(f"JS-рантайм: {js_txt}; ffmpeg: {ffmpeg_path}")

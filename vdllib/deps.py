@@ -288,6 +288,32 @@ def find_js_runtime(root=None, home=None):
     return None
 
 
+def js_runtime_description(root=None, home=None):
+    """
+    Человекочитаемое описание найденного JS-рантайма для шапки журнала
+    (репорт 2026-12-27: find_js_runtime возвращает None и когда рантаймов
+    нет, и когда deno в PATH - там yt-dlp находит его сам, поэтому шапка
+    писала «не найден» при работающем deno; здесь отдельный обход).
+    Порядок тот же, что у find_js_runtime.
+    """
+    if root is None:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for exe in ('deno.exe', 'deno'):
+        p = os.path.join(root, exe)
+        if os.path.isfile(p):
+            return f"deno ({p}, рядом со скриптом)"
+    for name in ('deno', 'node', 'bun'):
+        p = shutil.which(name)
+        if p:
+            if name == 'deno':
+                return f"deno (в PATH: {p}; yt-dlp находит его сам)"
+            return f"{name} ({p})"
+    for p in _known_deno_paths(home=home):
+        if os.path.isfile(p):
+            return f"deno ({p}, стандартная папка установки)"
+    return 'не найден'
+
+
 def add_js_runtime(opts):
     """Добавляет в словарь опций yt-dlp js_runtimes (если рантайм найден)
     и разрешение на remote-компоненты EJS."""

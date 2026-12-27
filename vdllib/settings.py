@@ -124,6 +124,9 @@ def update_setting(key, value, path=SETTINGS_FILE):
     Пишет один ключ в settings.json поверх существующих значений и сразу
     применяет (config.apply_settings_file). value=None - удалить ключ из
     файла (вернётся значение по умолчанию из config.py).
+    LOG_DIR со значением, равным умолчанию, не пишется вовсе - ключ
+    удаляется (репорт 2026-12-27: хранить то, что и так действует по
+    умолчанию, незачем - сбивает пометку «пользователь» в шапке журнала).
     Используется командами «vdl --log size set / name set / path set»
     (1.5.0). Возвращает список применённых ключей.
     """
@@ -132,6 +135,8 @@ def update_setting(key, value, path=SETTINGS_FILE):
         data = {}
     if value is None:
         data.pop(key, None)
+    elif key == 'LOG_DIR' and cfg._log_dir_is_default(value):
+        data.pop(key, None)   # значение умолчания - ключ не храним
     else:
         data[key] = value
     try:

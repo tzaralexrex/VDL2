@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import state
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES
-from .cookies import get_cookies_for_platform
+from .cookies import get_cookies_for_platform, is_network_error
 from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, yt_dlp
 from .ffmpeg_utils import detect_ffmpeg_path, ffmpeg_exec
 from .formats import build_fallback_chain, find_by_format_id
@@ -713,20 +713,25 @@ def download_video(
 
             # --- Обновление куков перед повтором ---
             if retriable and attempt < MAX_RETRIES:
-                # Только для поддерживаемых платформ
-                cookie_map = {
-                    "youtube": COOKIES_YT,
-                    "facebook": COOKIES_FB,
-                    "vimeo": COOKIES_VI,
-                    "rutube": COOKIES_RT,
-                    "vk": COOKIES_VK,
-                }
-                if platform in cookie_map:
-                    new_cookie_file = get_cookies_for_platform(platform, cookie_map[platform], url)
-                    if new_cookie_file:
-                        cookie_file_path = new_cookie_file
-                        ydl_opts['cookiefile'] = cookie_file_path
-                        log_debug(f"Перед повтором обновили cookiefile: {cookie_file_path}")
+                # Сетевой сбой (обрыв/таймаут): куки ни при чём, перекачивать их
+                # бессмысленно (репорт 2026-12-27: обрыв 10054 уходил в проверку
+                # кук, падал о тот же мёртвый канал и поднимал «фатальную
+                # авторизацию») - просто повторяем попытку. Только для
+                # поддерживаемых платформ и не-сетевых ошибок обновляем куки.
+                if not is_network_error(err_text):
+                    cookie_map = {
+                        "youtube": COOKIES_YT,
+                        "facebook": COOKIES_FB,
+                        "vimeo": COOKIES_VI,
+                        "rutube": COOKIES_RT,
+                        "vk": COOKIES_VK,
+                    }
+                    if platform in cookie_map:
+                        new_cookie_file = get_cookies_for_platform(platform, cookie_map[platform], url)
+                        if new_cookie_file:
+                            cookie_file_path = new_cookie_file
+                            ydl_opts['cookiefile'] = cookie_file_path
+                            log_debug(f"Перед повтором обновили cookiefile: {cookie_file_path}")
                 print(Fore.YELLOW + f"Обрыв загрузки (попытка {attempt}/{MAX_RETRIES}) – повтор через 5 с…" + Style.RESET_ALL)
                 time.sleep(5)
                 continue

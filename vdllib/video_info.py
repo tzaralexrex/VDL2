@@ -314,7 +314,7 @@ def safe_get_video_info(url: str, platform: str, cookie_file_to_use=None):
             # Прерываем пакетную обработку с подсказкой вместо «пропуска».
             raise CookieAuthFatalError(
                 "Видео требует авторизации, а рабочие куки автоматически получить не удалось.\n"
-                + _manual_export_hint("youtube", COOKIES_YT))
+                + _manual_export_hint("youtube"))
         print(f"\nВидео требует авторизации, а получить рабочие куки автоматически не удалось.\n"
               f"Сохраните куки в файл {COOKIES_YT} (Netscape-формат, рядом со скриптом) и повторите.\n")
         raise DownloadError("Видео требует авторизации, а получить рабочие куки автоматически не удалось. Пропуск.")
@@ -343,7 +343,7 @@ def safe_get_video_info(url: str, platform: str, cookie_file_to_use=None):
             if _is_botcheck_error(last_err):
                 raise CookieAuthFatalError(
                     "Видео требует авторизации, а рабочие куки автоматически получить не удалось.\n"
-                    + _manual_export_hint("youtube", cookie_file_to_use))
+                    + _manual_export_hint("youtube"))
             print(f"\nВидео требует авторизации, а получить рабочие куки автоматически не удалось.\n"
                   f"Сохраните их вручную и положите файл сюда: {cookie_file_to_use}\n")
             raise DownloadError("Видео требует авторизации, а получить рабочие куки автоматически не удалось. Пропуск.")

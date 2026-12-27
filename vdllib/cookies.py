@@ -3,15 +3,17 @@
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 444-688)
 
 import http.cookiejar
+import json
 import os
 import re
+import time
 import traceback
 from pathlib import Path
 
 from . import state
 from .deps import BrowserCookieError, DownloadError, Fore, Style, add_js_runtime, browser_cookie3, yt_dlp
 from .logger import log_debug
-from .modes import APP_DIR, COOKIES_DIR, IS_PIP
+from .modes import APP_DIR, COOKIES_DIR, IS_PIP, TECH_DIR
 
 # --- Канонические имена куки-файлов по платформам (config.py) и токены для
 # распознавания платформы по имени файла. ---
@@ -108,25 +110,143 @@ def _cookie_search_dirs():
 
 # Кэш универсального поиска на сеанс (сброс - reset_discovery_cache())
 _discovery_cache = {}
+_candidates_cache = {}
 
 
 def reset_discovery_cache():
     """Сбрасывает кэш универсального поиска кук (для тестов)."""
     _discovery_cache.clear()
+    _candidates_cache.clear()
 
 
-def discover_cookie_files():
+# --- Свежесть куки-файла по содержимому, без обращения к сайту (репорт
+# 2026-12-27): формат Netscape хранит дату экспирации каждой куки - по ней
+# сортируем кандидатов и показываем состояние файла в журнале. Настоящую
+# валидность знает только сайт (токены могут быть отозваны) - это оценка. ---
+def cookie_file_freshness(path):
     """
-    Универсальный поиск куки-файлов: во всех папках _cookie_search_dirs()
-    берём *.txt, в имени которых есть 'cookie' (без привязки к каноническому
-    имени), определяем платформу по содержимому (домены в netscape-файле),
-    при неудаче - по имени. Возвращает словарь {платформа: путь} первого
-    найденного файла каждой платформы; канонические имена (cookies_yt.txt и
-    т.п.) в одной папке имеют приоритет над произвольными.
+    Свежесть куки-файла по содержимому (даты экспирации Netscape):
+    (всего кук, с датой, истекших, самая поздняя экспирация, epoch-секунды).
+    Сессионные куки (экспирация 0) не считаются истекшими и не имеют даты;
+    при ошибке чтения - нули.
     """
-    if _discovery_cache:
-        return dict(_discovery_cache)
-    found = {}  # платформа -> (dir_priority, is_canonical, path)
+    total = dated = expired = 0
+    newest = 0
+    try:
+        now = time.time()
+        with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith('#') or '\t' not in line:
+                    continue
+                parts = line.split('\t')
+                if len(parts) < 6:
+                    continue
+                total += 1
+                try:
+                    exp = int(float(parts[4]))
+                except ValueError:
+                    continue
+                if exp <= 0:
+                    continue
+                dated += 1
+                if exp < now:
+                    expired += 1
+                if exp > newest:
+                    newest = exp
+    except OSError:
+        pass
+    return total, dated, expired, newest
+
+
+def describe_cookie_freshness(path):
+    """Короткое описание свежести куки-файла для консоли/журнала."""
+    total, dated, expired, newest = cookie_file_freshness(path)
+    if not total:
+        return 'куки не прочитаны'
+    parts = [f'{total} кук']
+    if dated:
+        parts.append(f'{expired} истекли' if expired else 'все даты живы')
+        if newest:
+            parts.append('свежесть до ' + time.strftime('%Y-%m-%d', time.localtime(newest)))
+    else:
+        parts.append('только сессионные, без дат')
+    return ', '.join(parts)
+
+
+# --- Запоминание последнего рабочего куки-файла (репорт 2026-12-27):
+# файлов может быть несколько в разных местах - успешный запоминаем в
+# TECH_DIR/cookies_last.json и начинаем с него следующий запуск. ---
+_LAST_COOKIES_FILE = TECH_DIR / 'cookies_last.json'
+
+
+def remember_working_cookie(platform, path):
+    """Запоминает файл кук, прошедший проверку, для следующих запусков."""
+    try:
+        data = {}
+        if _LAST_COOKIES_FILE.is_file():
+            data = json.loads(_LAST_COOKIES_FILE.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            data = {}
+        if data.get(platform) == str(path):
+            return
+        data[platform] = str(path)
+        _LAST_COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _LAST_COOKIES_FILE.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding='utf-8')
+    except (OSError, ValueError) as e:
+        log_debug(f"remember_working_cookie: не удалось записать {path}: {e}")
+
+
+def forget_working_cookie(platform):
+    """Забывает запомненный файл кук платформы (файл отклонён по авторизации)."""
+    try:
+        if not _LAST_COOKIES_FILE.is_file():
+            return
+        data = json.loads(_LAST_COOKIES_FILE.read_text(encoding='utf-8'))
+        if isinstance(data, dict) and platform in data:
+            data.pop(platform, None)
+            _LAST_COOKIES_FILE.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding='utf-8')
+    except (OSError, ValueError) as e:
+        log_debug(f"forget_working_cookie: не удалось обновить cookies_last.json: {e}")
+
+
+def get_last_working_cookie(platform):
+    """Путь к последнему рабочему файлу кук платформы, если он ещё существует."""
+    try:
+        if _LAST_COOKIES_FILE.is_file():
+            data = json.loads(_LAST_COOKIES_FILE.read_text(encoding='utf-8'))
+            p = data.get(platform) if isinstance(data, dict) else None
+            if p and Path(p).is_file():
+                return str(Path(p).resolve())
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _cookie_fresh_sort_key(entry):
+    """Ключ сортировки кандидатов: свежие по экспирациям вперёд, затем
+    дата изменения файла, приоритет папки и каноничность имени."""
+    priority, canonical, path = entry
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = 0
+    return (-cookie_file_freshness(path)[3], -mtime, priority, canonical)
+
+
+def discover_cookie_candidates():
+    """
+    Все куки-файлы каждой платформы, найденные универсальным поиском
+    (те же папки и правила, что раньше), отсортированные по свежести
+    содержимого - самая поздняя экспирация Netscape вперёд (репорт
+    2026-12-27: файлов может быть несколько, начинать стоит с самого
+    свежего). Возвращает {платформа: [пути]}.
+    """
+    if _candidates_cache:
+        return {k: list(v) for k, v in _candidates_cache.items()}
+    found = {}  # платформа -> [(priority, is_canonical, path)]
     for priority, directory in enumerate(_cookie_search_dirs()):
         try:
             entries = list(directory.glob('*.txt'))
@@ -138,21 +258,67 @@ def discover_cookie_files():
             platform = _detect_platform_by_content(path) or _detect_platform_by_name(path)
             if not platform:
                 continue
-            canonical = path.stem.lower().startswith('cookies_')
-            rank = (priority, 0 if canonical else 1)
-            if platform not in found or rank < found[platform][0]:
-                found[platform] = (rank, path)
-    result = {platform: str(info[1]) for platform, info in found.items()}
-    _discovery_cache.update(result)
+            canonical = 0 if path.stem.lower().startswith('cookies_') else 1
+            found.setdefault(platform, []).append((priority, canonical, path))
+    result = {}
+    for platform, items in found.items():
+        items.sort(key=_cookie_fresh_sort_key)
+        result[platform] = [str(p) for _, _, p in items]
+    _candidates_cache.update({k: list(v) for k, v in result.items()})
     return dict(result)
+
+
+def _cookie_candidates(platform, cookie_file):
+    """
+    Кандидаты-файлы кук платформы в порядке проверки: последний рабочий
+    (cookies_last.json) -> канонический (как передан вызывающим) ->
+    найденные универсальным поиском (свежие вперёд). Дубли исключаются.
+    """
+    seen, result = [], []
+
+    def add(p):
+        if not p:
+            return
+        try:
+            key = str(Path(p).resolve())
+        except OSError:
+            return
+        if key in seen or not Path(p).is_file():
+            return
+        seen.append(key)
+        result.append(key)
+
+    add(get_last_working_cookie(platform))
+    add(cookie_file)
+    for p in discover_cookie_candidates().get(platform, []):
+        add(p)
+    return result
+
+
+def discover_cookie_files():
+    """
+    Универсальный поиск куки-файлов (совместимая обёртка): первый файл
+    каждой платформы - самый свежий из discover_cookie_candidates().
+    """
+    if not _discovery_cache:
+        _discovery_cache.update(
+            {platform: paths[0] for platform, paths in discover_cookie_candidates().items()
+             if paths})
+    return dict(_discovery_cache)
 
 
 def resolve_cookie_file(platform: str, cookie_file: str) -> str:
     """
-    Возвращает путь к куки-файлу платформы: канонический файл (как задан -
-    legacy-совместимость) или первый найденный универсальным поиском.
-    Если найден «неканонический» файл - печатает, откуда взят.
+    Возвращает путь к куки-файлу платформы: последний файл, прошедший
+    проверку (cookies_last.json, репорт 2026-12-27), канонический файл
+    (как задан - legacy-совместимость) или первый найденный универсальным
+    поиском. Если найден «неканонический» файл - печатает, откуда взят.
     """
+    last = get_last_working_cookie(platform)
+    if last:
+        print(Fore.CYAN + f"Куки для {platform.capitalize()}: используем последний рабочий файл {last}" + Style.RESET_ALL)
+        log_debug(f"resolve_cookie_file: последний рабочий файл кук: {last}")
+        return last
     if Path(cookie_file).exists():
         return cookie_file
     discovered = discover_cookie_files().get(platform)
@@ -194,29 +360,53 @@ class CookieAuthFatalError(DownloadError):
     """
 
 
-def _is_auth_reason(reason: str) -> bool:
-    """True, если отказ проверки кук похож на требование авторизации/бот-чек
-    (а не на сетевой сбой: тогда куки ни при чём и остановка не нужна)."""
-    t = (reason or "").lower()
+def is_network_error(text: str) -> bool:
+    """True, если текст ошибки похож на сетевой сбой (обрыв соединения,
+    таймаут, недоступность), а не на отказ кук: при сетевом сбое перекачка
+    и проверка кук бессмысленны (репорт 2026-12-27: обрыв 10054 уходил в
+    проверку кук, она падала о тот же мёртвый канал - и поднимала
+    «фатальную авторизацию» при живых куках)."""
+    t = (text or "").lower()
     return any(x in t for x in (
-        "bot", "sign in", "login", "log in", "unauthorized",
-        "403", "private", "members", "age",
+        "connection reset", "connectionreset", "connection aborted",
+        "connection refused", "connectionrefused", "timed out", "timeout",
+        "transporterror", "10054", "10060", "10061", "no route to host",
+        "name resolution", "temporary failure", "network is unreachable",
+        "incompleteread", "max retries exceeded",
     ))
 
 
-def _manual_export_hint(platform: str, cookie_file: str) -> str:
+def _is_auth_reason(reason: str) -> bool:
+    """True, если отказ проверки кук похож на требование авторизации/бот-чек
+    (а не на сетевой сбой: тогда куки ни при чём и остановка не нужна).
+    ВАЖНО: проверяем точные формулировки возрастного ограничения -
+    короткий токен «age» ловил «...API p-age» в сетевых ошибках и
+    поднимал ложную «фатальную авторизацию» (репорт 2026-12-27)."""
+    t = (reason or "").lower()
+    if is_network_error(t):
+        return False
+    return any(x in t for x in (
+        "bot", "sign in", "login", "log in", "unauthorized",
+        "403", "private", "members",
+        "age-restricted", "age restricted", "confirm your age",
+    ))
+
+
+def _manual_export_hint(platform: str) -> str:
     """Единый текст подсказки о ручном экспорте кук (папка зависит от режима:
     legacy - рядом со скриптом, pip - папка настроек rex.vdl)."""
-    if IS_PIP:
-        folder_line = f"     в папку настроек rex.vdl (или Загрузки/Документы - файл найдётся поиском):\n     {cookie_file}"
-    else:
-        folder_line = f"     в папку скрипта (рядом с vdl.py):\n     {cookie_file}"
+    target = Path(default_cookie_path(platform))
+    if not target.is_absolute():
+        # legacy: каноническое имя относительно папки скрипта
+        target = Path(__file__).resolve().parent.parent / target
     return (
         f"Как получить куки вручную:\n"
         f"  1) Установите расширение «Get cookies.txt LOCALLY» (Chrome/Edge/Firefox);\n"
         f"  2) Залогиньтесь на {platform.capitalize()} в этом браузере и экспортируйте куки\n"
         f"     в формате Netscape (файл .txt);\n"
-        f"  3) Сохраните файл как cookies_<платформа>.txt ({folder_line})\n"
+        f"  3) Сохраните файл как:\n"
+        f"     {target}\n"
+        f"     (или в Загрузки/Документы - файл найдётся универсальным поиском)\n"
         f"     и запустите скачивание снова - файл будет проверен и использован."
     )
 
@@ -253,6 +443,10 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None,
             "quiet": True,
             "skip_download": True,
             "cookiefile": cookie_path,
+            # без встроенных повторов yt-dlp: сетевой сбой не должен заваливать
+            # терминал сериями Retrying при каждой проверке кук (репорт
+            # 2026-12-27) - сетевые отказы обрабатывает вызывающий
+            "retries": 0,
         }
         # process=False: проверяем только успешность извлечения с куками.
         # Полная обработка запускает выбор форматов, и залогиненная сессия
@@ -308,51 +502,69 @@ def save_cookies_to_netscape_file(cj: http.cookiejar.CookieJar, filename: str):
 
 def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, force_browser: bool = False) -> str | None:
     """
-    Пытается получить куки: сначала из файла, затем из браузера.
+    Пытается получить куки: сначала перебирает файлы (последний рабочий ->
+    канонический -> найденные поиском, свежие вперёд), затем браузер.
     Возвращает путь к файлу куков, если куки успешно получены/загружены, иначе None.
     Свежие куки из браузера сразу валидируются: в браузере может остаться та же
     просроченная сессия. Если рабочие куки не получены, но авторизация уже
-    требовалась (старый файл/свежие куки отклонены по авторизационной причине),
+    требовалась (файлы/свежие куки отклонены по авторизационной причине),
     поднимается CookieAuthFatalError - вызывающий должен остановить пакетную
     обработку с подсказкой, а не перебирать видео с заведомо нерабочими куками.
+    Сетевой сбой (обрыв/таймаут) авторизацией не считается: текущий файл
+    возвращается без перекачки кук (репорт 2026-12-27).
     Safari на MacOS не поддерживается.
     """
-    # 0. Универсальный поиск: канонический файл, а если его нет - любой
-    # *.txt с "cookie" в имени из папок пользователя (Загрузки, Документы,
-    # Рабочий стол, папка настроек rex.vdl, PATH) с определением платформы
-    # по содержимому файла (репорт 2026-12-23: уйти от жёсткой привязки
-    # к именам и папке скрипта).
-    cookie_file = resolve_cookie_file(platform, cookie_file)
-    # В pip-режиме цель для СОХРАНЕНИЯ кук из браузера - папка настроек,
-    # а не текущая папка запуска (писать в произвольный каталог нельзя).
-    if IS_PIP and not Path(cookie_file).is_absolute():
-        cookie_file = default_cookie_path(platform)
-        log_debug(f"get_cookies_for_platform: pip-режим, цель сохранения кук: {cookie_file}")
+    # 0. Кандидаты для проверки: последний рабочий -> канонический ->
+    # найденные поиском (свежие по экспирациям вперёд). Файлов может быть
+    # несколько в разных местах - перебираем по очереди, пока какой-нибудь
+    # не пройдёт проверку (репорт 2026-12-27).
+    # Цель СОХРАНЕНИЯ кук из браузера - канонический файл (в pip - папка
+    # настроек rex.vdl, в legacy - рядом со скриптом): пользовательские
+    # экспорты в Загрузках не перезаписываем.
+    candidates = _cookie_candidates(platform, cookie_file)
+    save_target = Path(default_cookie_path(platform))
+    if not save_target.is_absolute():
+        save_target = Path(__file__).resolve().parent.parent / save_target
+    save_target = str(save_target)
+    log_debug(f"get_cookies_for_platform: кандидаты кук: {candidates}")
 
-    # 1. Попытка загрузить куки из существующего файла
+    # 1. Перебор файлов кук; сетевой сбой = куки НЕ отклонены
     need_auth = False    # авторизация уже требовалась и провалилась
-    if Path(cookie_file).exists():
-        if not force_browser:
-            print(Fore.CYAN + f"Проверка валидности куки-файла {cookie_file} для {platform.capitalize()}..." + Style.RESET_ALL)
-            # Передаём test_url — реальную ссылку (если есть)
-            test_url = url
-            log_debug(f"[LOG] Проверка куки-файла: {cookie_file} для платформы {platform} по ссылке {test_url}")
-            # Проверяем валидность куки-файла
-            ok, reason = cookie_file_is_valid(platform, cookie_file, test_url=test_url,
+    if not force_browser and candidates:
+        for idx, cand in enumerate(candidates):
+            print(Fore.CYAN + f"Проверка валидности куки-файла {cand} для {platform.capitalize()}... "
+                  f"({describe_cookie_freshness(cand)})" + Style.RESET_ALL)
+            log_debug(f"[LOG] Проверка куки-файла: {cand} для платформы {platform} "
+                      f"по ссылке {url}; свежесть: {describe_cookie_freshness(cand)}")
+            ok, reason = cookie_file_is_valid(platform, cand, test_url=url,
                                               return_reason=True)
             if ok:
-                print(Fore.CYAN + f"Куки-файл {cookie_file} валиден, используем для {platform.capitalize()}." + Style.RESET_ALL)
-                log_debug(f"Файл куков '{cookie_file}' существует и прошёл проверку. Используем его.")
-                return str(Path(cookie_file).resolve())
-            # Если файл найден, но невалиден — пробуем получить свежие куки из браузера
-            need_auth = _is_auth_reason(reason)
-            print(f"[!] Файл {cookie_file} найден, но авторизация не удалась. Пробуем свежие куки из браузера…")
-            log_debug(f"Файл {cookie_file} найден, но не прошёл проверку "
-                      f"(причина: {reason}). Переходим к извлечению из браузера, "
-                      f"авторизация обязательна: {need_auth}")
-    else:
-        # Если файла нет — сразу переходим к извлечению из браузера
-        print(Fore.CYAN + f"Принудительный режим: пропускаем проверку и извлекаем куки из браузера." + Style.RESET_ALL)
+                print(Fore.CYAN + f"Куки-файл {cand} валиден, используем для {platform.capitalize()}." + Style.RESET_ALL)
+                log_debug(f"Файл куков '{cand}' существует и прошёл проверку. Используем его.")
+                remember_working_cookie(platform, str(Path(cand).resolve()))
+                return str(Path(cand).resolve())
+            if is_network_error(reason):
+                # Проверка упала о сеть, а не об авторизацию: куки не отклонены.
+                # Возвращаем файл как есть - повтор попытки скачивания разберётся,
+                # когда сеть оживёт (репорт 2026-12-27: обрыв 10054 раньше
+                # трактовался как отказ кук и завершал сеанс).
+                print(Fore.YELLOW + f"    Сеть недоступна - куки {Path(cand).name} не проверены, "
+                      f"оставляем их и повторим попытку скачивания." + Style.RESET_ALL)
+                log_debug(f"Проверка кук {cand} не удалась из-за сети (куки не отклонены): {reason}")
+                return str(Path(cand).resolve())
+            if _is_auth_reason(reason):
+                need_auth = True
+                forget_working_cookie(platform)
+            more = idx + 1 < len(candidates)
+            print(Fore.YELLOW + f"[!] Файл {cand} не прошёл проверку - "
+                  + ("пробуем следующий куки-файл…" if more else "пробуем свежие куки из браузера…")
+                  + Style.RESET_ALL)
+            log_debug(f"Файл {cand} не прошёл проверку (причина: {reason}). "
+                      f"Кандидатов осталось: {len(candidates) - idx - 1}, "
+                      f"переходим к извлечению из браузера, авторизация обязательна: {need_auth}")
+    elif candidates:
+        # force_browser: файлы есть, но пропускаем их проверку
+        print(Fore.CYAN + "Принудительный режим: пропускаем проверку и извлекаем куки из браузера." + Style.RESET_ALL)
 
     # 2. Попытка извлечь куки из браузера
     if state.system == "darwin":
@@ -408,20 +620,29 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
             if extracted_cj:
                 print(Fore.GREEN + f"Куки для {platform.capitalize()} успешно получены из {browser.capitalize()}." + Style.RESET_ALL)
                 log_debug(f"Куки для {platform.capitalize()} успешно получены из {browser.capitalize()}.")
-                if not save_cookies_to_netscape_file(extracted_cj, cookie_file):
+                if not save_cookies_to_netscape_file(extracted_cj, save_target):
                     print(Fore.RED + "Не удалось сохранить извлеченные куки в файл. Пробуем следующий браузер…" + Style.RESET_ALL)
                     log_debug("Не удалось сохранить извлеченные куки в файл.")
                     continue
-                saved_path = str(Path(cookie_file).resolve())
+                saved_path = str(Path(save_target).resolve())
                 # --- Валидация свежих кук (репорт пользователя 2026-12-21) ---
                 # В браузере могла остаться та же просроченная сессия, что и в
                 # старом файле. Раньше свежий файл возвращался без проверки, и
                 # весь плейлист потом падал на бот-чеке с нерабочими куками.
                 print(Fore.CYAN + f"Проверка свежих кук из {browser.capitalize()}..." + Style.RESET_ALL)
-                ok, reason = cookie_file_is_valid(platform, cookie_file, test_url=url,
+                ok, reason = cookie_file_is_valid(platform, save_target, test_url=url,
                                                   return_reason=True)
                 if ok:
                     log_debug("Свежие куки прошли проверку, используем их.")
+                    remember_working_cookie(platform, saved_path)
+                    return saved_path
+                if is_network_error(reason):
+                    # Сеть недоступна - свежие куки не проверены, но и не
+                    # отклонены: используем их, повтор попытки всё покажет
+                    print(Fore.YELLOW + "    Сеть недоступна - свежие куки не проверены, "
+                          "используем их и повторим попытку скачивания." + Style.RESET_ALL)
+                    log_debug(f"Проверка свежих кук не удалась из-за сети: {reason}")
+                    remember_working_cookie(platform, saved_path)
                     return saved_path
                 print(Fore.YELLOW + f"    Свежие куки из {browser.capitalize()} не прошли проверку." + Style.RESET_ALL)
                 log_debug(f"Свежие куки из {browser} отклонены: {reason}")
@@ -445,19 +666,19 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
 
     # Ни один источник не дал рабочих кук.
     if need_auth:
-        # Авторизация обязательна (старый файл уже не прошёл проверку по
+        # Авторизация обязательна (файлы уже не прошли проверку по
         # авторизационной причине и/или свежие куки браузера отклонены тем же
         # образом): продолжать бессмысленно, каждое видео упадёт на бот-чеке.
         # Останавливаемся с подсказкой — исключение прерывает пакетную обработку.
-        hint = _manual_export_hint(platform, cookie_file)
+        hint = _manual_export_hint(platform)
         log_debug(f"Рабочие куки не получены, авторизация обязательна. Остановка.\n{hint}")
         raise CookieAuthFatalError(
             f"Видео требует авторизации, а рабочие куки автоматически получить не удалось.\n{hint}")
     if skipped_hint:
         print(Fore.YELLOW + skipped_hint + Style.RESET_ALL)
-    print(Fore.YELLOW +
+    print("\n" + Fore.YELLOW +
           f"Не удалось автоматически получить куки для {platform.capitalize()}.\n"
-          + _manual_export_hint(platform, cookie_file)
-          + Style.RESET_ALL)
+          + _manual_export_hint(platform)
+          + Style.RESET_ALL + "\n")
     log_debug(f"Автоматическое получение куков для {platform.capitalize()} не удалось.")
     return None
