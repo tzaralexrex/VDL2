@@ -3,6 +3,8 @@
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 1897-4052)
 
 import argparse
+import os
+import platform
 import re
 import shutil
 import signal
@@ -11,17 +13,18 @@ import time
 import traceback
 from pathlib import Path
 
+from . import config as cfg
 from . import state
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_TG, COOKIES_VI, COOKIES_VK, COOKIES_YT, DEBUG, MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
 from .cookies import CookieAuthFatalError, get_cookies_for_platform
-from .deps import DownloadError, Fore, Style, notify_pip_updates, yt_dlp
+from .deps import DownloadError, Fore, Style, find_js_runtime, notify_pip_updates, yt_dlp
 from .downloader import download_video, fallback_download
 from .ffmpeg_utils import detect_ffmpeg_path
 from .formats import choose_format, find_best_audio, find_best_video, find_by_format_id
 from .fs_utils import get_unique_filename, open_in_file_manager, parse_selection
 from .logger import log_debug, log_file_path
 from .logs import LOG_SUBCOMMANDS, check_log_size_on_start, run_log_command
-from .modes import APP_NAME, RUN_MODE, SETTINGS_FILE, app_version
+from .modes import APP_NAME, RUN_MODE, SETTINGS_FILE, TECH_DIR, app_version
 from .muxing import check_mkv_integrity, mux_mkv_with_subs_and_chapters, save_chapters_to_file
 from .output import ask_output_filename, ask_output_format, select_output_folder
 from .playlists import (collect_playlists, collect_user_choices_for_playlists, download_tasks,
@@ -417,6 +420,12 @@ def main():
     state.USER_TERMINAL_MODE = bool(getattr(args, 'terminal', False))
     if state.USER_TERMINAL_MODE:
         log_debug("Режим --terminal: диалоги отключены, все запросы в терминале")
+
+    # Шапка сеанса в журнале отладки (1.7.0): версия, режим, окружение
+    # и действующие настройки (репорт 2026-12-27 - пользователь просил
+    # больше стартовой информации для отладки)
+    _log_session_header(args, ffmpeg_path)
+
     # --- Прерывания (задача 2026-12-26): Ctrl+C во время обработки — прервать
     # текущую операцию и вернуться к вводу ссылки; Ctrl+C/Ctrl+D на самом
     # запросе ссылки — выход («Работа прервана»). После Ctrl+C во время
@@ -424,6 +433,14 @@ def main():
     while True:
         try:
             _session_loop(args, auto_mode, raw_url)
+            # Успешное завершение сеанса — вопрос об открытии папки с
+            # результатами (репорт 2026-12-27: в 1.6.0 вопрос стоял только
+            # на выходе через Ctrl+C/Ctrl+D у запроса ссылки, а обычный
+            # сценарий «скачал — сеанс завершился — выход» шёл мимо него:
+            # _session_loop обрабатывает один URL и возвращается, обёртка
+            # ниже молча выходила. Хук здесь ловит ВСЕ пути завершения:
+            # и возврат после обработанной ссылки, и «Работа прервана».)
+            _offer_open_outputs(auto_mode)
             break
         except (KeyboardInterrupt, EOFError):
             print("\n" + Fore.YELLOW + "Прервано — возврат к вводу ссылки (Ctrl+C на запросе ссылки — выход)." + Style.RESET_ALL)
@@ -466,6 +483,40 @@ def _offer_open_outputs(auto_mode=False):
         open_in_file_manager(folder)
 
 
+def _log_session_header(args, ffmpeg_path):
+    """
+    Шапка сеанса в журнале отладки (1.7.0, репорт 2026-12-27): версия,
+    режим установки, окружение и действующие настройки - чтобы по одному
+    журналу было видно, какая сборка и с какими настройками его создала,
+    без вопроса «а что у пользователя было запущено».
+    """
+    env_mode = (os.environ.get('VDL_MODE') or '').strip()
+    mode_src = f", VDL_MODE={env_mode}" if env_mode else ""
+    log_debug(f"Сеанс rex.vdl {app_version()}: режим "
+              f"{'pip-установка' if RUN_MODE == 'pip' else 'legacy (запуск из исходников)'}{mode_src}")
+    py = '{}.{}.{}'.format(*sys.version_info[:3])
+    yt_dlp_ver = getattr(getattr(yt_dlp, 'version', None), '__version__', '?')
+    log_debug(f"Окружение: Python {py}, {platform.system()} {platform.release()}, yt-dlp {yt_dlp_ver}")
+    try:
+        js = find_js_runtime() or {}
+        js_txt = ', '.join(f"{name} ({data.get('path')})" for name, data in js.items()) if js else 'не найден'
+    except Exception:
+        js_txt = 'не найден'
+    log_debug(f"JS-рантайм: {js_txt}; ffmpeg: {ffmpeg_path}")
+    log_debug(f"Ключи: auto={int(bool(args.auto))}, terminal={int(state.USER_TERMINAL_MODE)}, "
+              f"verbose={int(state.USER_VERBOSE)}")
+    # Действующие настройки: cfg._APPLIED - ключи, перекрытые settings.json
+    # пользователя (apply_settings_file возвращает их при импорте config)
+    user_keys = set(getattr(cfg, '_APPLIED', []) or [])
+    parts = [f"{key}={getattr(cfg, key)!r}"
+             + (' (пользователь)' if key in user_keys else ' (дефолт)')
+             for key in cfg.EDITABLE_SETTINGS]
+    log_debug("Настройки: " + '; '.join(parts))
+    log_debug(f"Папка данных: {TECH_DIR}; файл настроек: {SETTINGS_FILE}"
+              + (f" (пользовательских ключей: {len(user_keys)})" if user_keys
+                 else " (нет пользовательских ключей)"))
+
+
 def _session_loop(args, auto_mode, raw_url):
     """
     Один интерактивный сеанс: запрос ссылки у пользователя и полный цикл
@@ -483,7 +534,6 @@ def _session_loop(args, auto_mode, raw_url):
             except (KeyboardInterrupt, EOFError):
                 # Прерывание на запросе ссылки = выход из скрипта
                 print("\nРабота прервана.")
-                _offer_open_outputs(auto_mode)
                 return
             if not raw_url:
                 continue
