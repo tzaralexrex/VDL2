@@ -124,9 +124,10 @@ def update_setting(key, value, path=SETTINGS_FILE):
     Пишет один ключ в settings.json поверх существующих значений и сразу
     применяет (config.apply_settings_file). value=None - удалить ключ из
     файла (вернётся значение по умолчанию из config.py).
-    LOG_DIR со значением, равным умолчанию, не пишется вовсе - ключ
-    удаляется (репорт 2026-12-27: хранить то, что и так действует по
-    умолчанию, незачем - сбивает пометку «пользователь» в шапке журнала).
+    Значение, равное умолчанию, не пишется вовсе - ключ удаляется
+    (репорт 2026-12-27; с 1.9.1 правило распространено со LOG_DIR на все
+    ключи: хранить то, что и так действует по умолчанию, незачем - сбивает
+    пометку «пользователь» в шапке журнала).
     Используется командами «vdl --log size set / name set / path set»
     (1.5.0). Возвращает список применённых ключей.
     """
@@ -135,7 +136,7 @@ def update_setting(key, value, path=SETTINGS_FILE):
         data = {}
     if value is None:
         data.pop(key, None)
-    elif key == 'LOG_DIR' and cfg._log_dir_is_default(value):
+    elif cfg._value_is_default(key, value):
         data.pop(key, None)   # значение умолчания - ключ не храним
     else:
         data[key] = value
@@ -215,14 +216,20 @@ def interactive_edit(path=SETTINGS_FILE, verbose=False):
         current = data[key] if key in data else getattr(cfg, key, None)
         value, action = _prompt_value(key, current, verbose=verbose)
         if action == 'set':
-            changes[key] = value
+            if cfg._value_is_default(key, value):
+                # Равно умолчанию - не храним, ключ не попадает в файл
+                # (правило всех ключей, 1.9.1; вычищается и ранее
+                # сохранённое избыточное значение ниже)
+                pass
+            else:
+                changes[key] = value
         elif action == 'remove':
             pass  # ключ просто не попадает в файл
         elif action == 'eof':
             print("[!] Ввод прерван - сохраняются уже заданные значения.")
             break
         else:
-            if key in data:
+            if key in data and not cfg._value_is_default(key, data[key]):
                 changes[key] = data[key]  # сохраняем ранее заданное
 
     try:

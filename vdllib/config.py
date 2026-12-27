@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 
-from .modes import APP_DIR, IS_PIP, SETTINGS_FILE
+from .modes import APP_DIR, IS_PIP, SETTINGS_FILE, TECH_DIR
 
 
 
@@ -84,22 +84,46 @@ _INT_SETTINGS = {
 
 def _log_dir_is_default(value):
     """
-    True, если LOG_DIR равен умолчанию: пусто (= «как раньше») или в
-    pip-режиме путь совпадает с папкой настроек rex.vdl. Такое значение
-    незачем хранить в settings.json - оно и так действует по умолчанию,
-    а пометка «пользователь» в шапке журнала только путает (репорт
-    2026-12-27: LOG_DIR=<папка настроек> в settings.json давал «1
+    True, если LOG_DIR равен умолчанию: пусто (= «как раньше») или путь
+    совпадает с папкой технических файлов (legacy - рядом со скриптом,
+    pip - папка настроек rex.vdl; до 1.9.1 сверялся только pip-режим).
+    Такое значение незачем хранить в settings.json - оно и так действует
+    по умолчанию, а пометка «пользователь» в шапке журнала только путает
+    (репорт 2026-12-27: LOG_DIR=<папка настроек> в settings.json давал «1
     пользовательский ключ», ни на что не влияя).
     """
     if not isinstance(value, str) or not value.strip():
         return True
-    if IS_PIP:
-        try:
-            return (os.path.normcase(str(Path(value).resolve()))
-                    == os.path.normcase(str(Path(APP_DIR).resolve())))
-        except OSError:
-            return False
-    return False
+    try:
+        return (os.path.normcase(str(Path(value).resolve()))
+                == os.path.normcase(str(Path(TECH_DIR).resolve())))
+    except OSError:
+        return False
+
+
+# Снимок значений по умолчанию ДО применения settings.json: эталон для
+# вычищения избыточных пользовательских значений (просьба 2026-12-28:
+# правило LOG_DIR распространено на все ключи - пользовательское
+# значение, равное умолчанию, хранить незачем: оно и так действует).
+_DEFAULTS = {key: globals().get(key) for key in EDITABLE_SETTINGS}
+
+
+def _value_is_default(key, value):
+    """
+    True, если пользовательское значение настройки совпадает с действующим
+    умолчанием из config.py (LOG_DIR - динамическое умолчание, см.
+    _log_dir_is_default; ключ без известного умолчания - не вычищаем).
+    """
+    if key == 'LOG_DIR':
+        return _log_dir_is_default(value)
+    if key not in _DEFAULTS or _DEFAULTS[key] is None:
+        return False
+    default = _DEFAULTS[key]
+    # Строгая сверка типов: в Python True == 1, но bool-ключ не должен
+    # вычищаться числом и наоборот
+    if isinstance(default, bool) != isinstance(value, bool):
+        return False
+    return default == value
 
 
 def apply_settings_file(path=SETTINGS_FILE):
@@ -108,8 +132,8 @@ def apply_settings_file(path=SETTINGS_FILE):
     модуля. Выполняется при первом импорте config в ОБЕИХ режимах (pip и
     legacy - унификация 1.1.0): config.py остаётся значениями по умолчанию,
     settings.json перекрывает их. Возвращает список применённых ключей.
-    LOG_DIR, равный умолчанию, не применяется, не считается пользовательским
-    и вычищается из файла (см. _log_dir_is_default).
+    Значение любого ключа, равное умолчанию, не применяется, не считается
+    пользовательским и вычищается из файла (см. _value_is_default).
     Ошибки чтения не роняют запуск - настройки просто не применяются,
     причина пишется в stdout.
     """
@@ -125,7 +149,7 @@ def apply_settings_file(path=SETTINGS_FILE):
         print(f"[!] Файл настроек {path} не содержит объект {{...}} - используются значения по умолчанию.")
         return []
     applied = []
-    dropped_default_logdir = False
+    dropped_defaults = []
     for key, value in data.items():
         if key not in EDITABLE_SETTINGS:
             continue  # неизвестные/служебные ключи молча пропускаем
@@ -136,17 +160,21 @@ def apply_settings_file(path=SETTINGS_FILE):
         elif isinstance(value, (dict, list)):
             print(f"[!] Настройка {key} должна быть строкой или числом - значение {value!r} пропущено.")
             continue
-        if key == 'LOG_DIR' and _log_dir_is_default(value):
-            dropped_default_logdir = True
+        if _value_is_default(key, value):
+            # Пользовательское значение равно умолчанию - не применяем
+            # как пользовательское и не храним (правило всех ключей, 1.9.1)
+            dropped_defaults.append(key)
             continue
         globals()[key] = value
         applied.append(key)
-    if dropped_default_logdir:
-        # Избыточный ключ вычищаем из файла - он ни на что не влияет
+    if dropped_defaults:
+        # Избыточные ключи вычищаем из файла - они ни на что не влияют
         try:
-            data.pop('LOG_DIR', None)
+            for key in dropped_defaults:
+                data.pop(key, None)
             path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding='utf-8')
-            print(f"[i] Настройка LOG_DIR в {path.name} совпадает со значением по умолчанию - ключ убран из файла.")
+            for key in dropped_defaults:
+                print(f"[i] Настройка {key} в {path.name} совпадает со значением по умолчанию - ключ убран из файла.")
         except OSError:
             pass
     return applied
