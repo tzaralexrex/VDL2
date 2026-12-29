@@ -390,20 +390,15 @@ def _report_ps_remoting_notice():
 def _report_url_prompt_eof(exc):
     """
     Сообщение при EOF/ошибке stdin на запросе ссылки. Локально это Ctrl+D —
-    обычный выход; в PS Remoting (WinRM) stdin закрыт всегда, и без этой
-    подсказки пользователь видит немое «Работа прервана» без причины.
+    обычный выход. В распознанном PS Remoting (WinRM) сюда не попадаем:
+    сеанс определяется при старте и запрос ссылки не выполняется вовсе
+    (см. _session_loop); это страховка для нераспознанного WinRM
+    (например, без psutil) и для перенаправленного ввода.
     """
     log_debug(f"EOF на запросе ссылки (stdin закрыт): {type(exc).__name__}"
               + (f": {exc}" if str(exc) else ""))
-    if state.PS_REMOTING:
-        print("\n" + Fore.YELLOW + "Работа прервана: ввод недоступен — "
-              "stdin закрыт (сеанс PowerShell Remoting)." + Style.RESET_ALL)
-        print("Передайте ссылку аргументом в автоматическом режиме:")
-        print(Fore.CYAN + "  vdl <ссылка> -a" + Style.RESET_ALL)
-        print("Полное меню выбора — в локальной консоли или по SSH.")
-    else:
-        print("\nРабота прервана.")
-        print("(stdin закрыт: Ctrl+D в терминале или перенаправленный ввод)")
+    print("\nРабота прервана.")
+    print("(stdin закрыт: Ctrl+D в терминале или перенаправленный ввод)")
 
 
 def main():
@@ -617,9 +612,6 @@ def _log_session_header(args, ffmpeg_path):
     log_debug(f"JS-рантайм: {js_txt}; ffmpeg: {ffmpeg_path}")
     log_debug(f"Ключи: auto={int(bool(args.auto))}, terminal={int(state.USER_TERMINAL_MODE)}, "
               f"verbose={int(state.USER_VERBOSE)}")
-    if state.PS_REMOTING:
-        log_debug("PS Remoting (WinRM): удалённый сеанс PowerShell — stdin закрыт, "
-                  "интерактивный ввод недоступен")
     # Действующие настройки: cfg._APPLIED - ключи, перекрытые settings.json
     # пользователя (apply_settings_file возвращает их при импорте config)
     user_keys = set(getattr(cfg, '_APPLIED', []) or [])
@@ -635,8 +627,10 @@ def _log_session_header(args, ffmpeg_path):
 def _session_loop(args, auto_mode, raw_url):
     """
     Один интерактивный сеанс: запрос ссылки у пользователя и полный цикл
-    её обработки. Самостоятельно завершается только по Ctrl+C/Ctrl+D
-    на запросе ссылки («Работа прервана»); Ctrl+C во время обработки
+    её обработки. Самостоятельно завершается по Ctrl+C/Ctrl+D на запросе
+    ссылки («Работа прервана»); в PS Remoting (WinRM) без ссылки
+    аргументом завершается тихо, без запроса (stdin закрыт — см.
+    _detect_ps_remoting, репорт 2026-12-29). Ctrl+C во время обработки
     выкидывает KeyboardInterrupt наверх — обёртка в main() перезапускает
     сеанс со сбросом ссылки.
     """
@@ -644,6 +638,15 @@ def _session_loop(args, auto_mode, raw_url):
         print(Fore.CYAN + "Подсказка: YouTube, VK, Rutube, Vimeo, Facebook, Telegram и другие сайты yt-dlp; пустой ввод — переспросить; Ctrl+C — выход." + Style.RESET_ALL)
     while True:
         if not raw_url:
+            if state.PS_REMOTING:
+                # stdin в WinRM-сеансе закрыт всегда: input() упал бы
+                # мгновенно с EOF, а пояснение после него лишь дублировало
+                # стартовую подсказку (репорт 2026-12-29: между двумя
+                # одинаковыми подсказками запрашивалась ссылка) — не
+                # спрашиваем вовсе, сеанс завершается тихо
+                log_debug("PS Remoting: ссылка не передана аргументом — интерактивный "
+                          "запрос не выполняется (stdin закрыт), завершение")
+                return
             try:
                 raw_url = input(Fore.CYAN + "Введите ссылку: " + Style.RESET_ALL).strip()
             except KeyboardInterrupt:
@@ -652,10 +655,9 @@ def _session_loop(args, auto_mode, raw_url):
                 log_debug("Выход: Ctrl+C на запросе ссылки")
                 return
             except (EOFError, OSError) as e:
-                # EOF на вводе ссылки: локально это Ctrl+D или перенаправленный
-                # ввод, но в PS Remoting (WinRM) stdin закрыт всегда, и input()
-                # падает мгновенно — вместо немого «Работа прервана» объясняем
-                # причину и правильный способ запуска (репорт 2026-12-29)
+                # EOF на вводе ссылки: локально Ctrl+D или перенаправленный
+                # ввод; нераспознанный WinRM-сеанс тоже попадает сюда —
+                # печатаем причину, а не немое «Работа прервана»
                 _report_url_prompt_eof(e)
                 return
             if not raw_url:
