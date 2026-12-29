@@ -8,6 +8,7 @@ import os
 import re
 import time
 import traceback
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import state
@@ -143,7 +144,9 @@ def cookie_file_freshness(path):
                 total += 1
                 try:
                     exp = int(float(parts[4]))
-                except ValueError:
+                except (ValueError, OverflowError):
+                    # «inf» и гигантские числа: int(float('inf')) даёт
+                    # OverflowError (репорт 2026-12-29) - строка не датирована
                     continue
                 if exp <= 0:
                     continue
@@ -157,19 +160,64 @@ def cookie_file_freshness(path):
     return total, dated, expired, newest
 
 
+# --- Дата по unix-времени без ограничений локальной ОС (репорт
+# 2026-12-29): экспирации кук приходят из файлов пользователя и бывают
+# сколь угодно большими («куки навсегда» - год 9999 и далее). На Windows
+# time.localtime поддерживает примерно 1970..3000 и за пределами
+# поднимает OSError 22 - из-за одной такой куки (в файле, извлечённом из
+# Firefox) падал весь перебор кандидатов с «Непредвидённая ошибка».
+# Значения вне надёжного диапазона localtime считаем вручную, через
+# арифметику datetime (она от ОС не зависит). ---
+_LOCALTIME_SAFE_MAX = 32535215999   # 3000-12-31 23:59:59 UTC - предел MSVC localtime
+_DATETIME_MAX_TS = 253402300799    # 9999-12-31 23:59:59 UTC - предел datetime
+
+
+def format_unix_date(ts):
+    """Дата «ГГГГ-ММ-ДД» по unix-времени; не поднимает исключений ни при
+    каких входных значениях (см. комментарий выше)."""
+    try:
+        ts = int(ts)
+    except (TypeError, ValueError, OverflowError):
+        return '?'
+    if 0 <= ts <= _LOCALTIME_SAFE_MAX:
+        try:
+            return time.strftime('%Y-%m-%d', time.localtime(ts))
+        except (OSError, OverflowError, ValueError):
+            pass  # страховка: вдруг локальный libc строже расчётного предела
+    if ts > _DATETIME_MAX_TS:
+        return '9999-12-31+'           # «куки навсегда» - позже диапазона дат
+    try:
+        offset = datetime.now().astimezone().utcoffset()
+        shift = int(offset.total_seconds()) if offset else 0
+    except (OSError, ValueError):
+        shift = 0
+    try:
+        return (datetime(1970, 1, 1) + timedelta(seconds=ts + shift)).strftime('%Y-%m-%d')
+    except OverflowError:
+        # значение на самой границе диапазона (год 9999) со сдвигом пояса
+        return '9999-12-31' if ts > 0 else '?'
+
+
 def describe_cookie_freshness(path):
-    """Короткое описание свежести куки-файла для консоли/журнала."""
-    total, dated, expired, newest = cookie_file_freshness(path)
-    if not total:
-        return 'куки не прочитаны'
-    parts = [f'{total} кук']
-    if dated:
-        parts.append(f'{expired} истекли' if expired else 'все даты живы')
-        if newest:
-            parts.append('свежесть до ' + time.strftime('%Y-%m-%d', time.localtime(newest)))
-    else:
-        parts.append('только сессионные, без дат')
-    return ', '.join(parts)
+    """Короткое описание свежести куки-файла для консоли/журнала.
+    Не поднимает исключений ни при каком содержимом файла (репорт
+    2026-12-29: дата экспирации за пределами localtime Windows
+    выбивала из работы весь перебор кандидатов кук)."""
+    try:
+        total, dated, expired, newest = cookie_file_freshness(path)
+        if not total:
+            return 'куки не прочитаны'
+        parts = [f'{total} кук']
+        if dated:
+            parts.append(f'{expired} истекли' if expired else 'все даты живы')
+            if newest:
+                parts.append('свежесть до ' + format_unix_date(newest))
+        else:
+            parts.append('только сессионные, без дат')
+        return ', '.join(parts)
+    except Exception as e:
+        log_debug(f'describe_cookie_freshness: не удалось описать {path}: {e!r}')
+        return 'свежесть не описана'
 
 
 # --- Запоминание последнего рабочего куки-файла (репорт 2026-12-27):
