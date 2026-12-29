@@ -213,8 +213,9 @@ def parse_args():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument('url', nargs='?', help='Ссылка на видео или плейлист')
-    parser.add_argument('--auto', '-a', action='store_true', help='Автоматический режим (не задавать вопросов)')
-    parser.add_argument('--terminal', '-t', action='store_true', help='Все запросы только в терминале, без окон диалогов (для удалённой консоли)')
+    parser.add_argument('--auto', '-a', action='store_true',
+                        help='Автоматический режим: одиночное видео — без вопросов (формат/папка/имя по умолчанию, максимум качества); плейлист — параметры один раз для первого видео')
+    parser.add_argument('--terminal', '-t', action='store_true', help='Все запросы только в терминале, без окон диалогов (для удалённой консоли; в удалённом сеансе PS Remoting включается автоматически)')
     parser.add_argument('--bestvideo', action='store_true', help='Использовать bestvideo')
     parser.add_argument('--bestaudio', action='store_true', help='Использовать bestaudio')
     parser.add_argument('--settings', action='store_true', help='Интерактивный редактор настроек: ваши значения пишутся в settings.json (pip - в папке настроек rex.vdl, legacy - рядом с vdl.py) и применяются поверх значений по умолчанию из vdllib/config.py. Самостоятельная операция: после редактора скрипт завершается, ссылка в той же команде не используется')
@@ -337,6 +338,74 @@ def _install_hard_exit():
         signal.signal(signal.SIGQUIT, _hard_exit)
 
 
+def _detect_ps_remoting():
+    """
+    Определяет запуск внутри PS Remoting — удалённого сеанса PowerShell поверх
+    WinRM: в цепочке родительских процессов есть wsmprovhost.exe (хост
+    удалённых сессий; winrshost.exe — то же семейство). В таких сеансах
+    Windows не подключает нативным консольным программам настоящий stdin:
+    поток ввода сразу закрыт, input() мгновенно получает EOF — это причина
+    мгновенного «Работа прервана» без единой строки в журнале (репорт
+    2026-12-29: три запуска на сервере 82.208.122.150 упали с разу).
+    Лучшее-усилие: psutil нет или цепочка не читается — считаем сессию
+    обычной (ложное срабатывание хуже молчания только сообщением, а
+    ложный «ноль» хуже тем, что скроет причину; при невозможности
+    проверить честно считаем обычной консолью).
+    """
+    if not state.system.startswith('win'):
+        return False
+    try:
+        import psutil
+    except Exception:
+        return False
+    try:
+        proc = psutil.Process()
+        for _ in range(8):  # python -> vdl.exe -> powershell -> wsmprovhost
+            proc = proc.parent()
+            if proc is None:
+                break
+            name = (proc.name() or '').lower()
+            if name in ('wsmprovhost.exe', 'winrshost.exe'):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _report_ps_remoting_notice():
+    """
+    Подсказка при запуске в удалённом сеансе PS (WinRM): терминальный режим
+    включён автоматически, интерактивный ввод недоступен, правильный способ
+    запуска — ссылка аргументом с -a. Отдельная функция — для теста текста.
+    """
+    print(Fore.YELLOW + "\nОбнаружен удалённый сеанс PowerShell (WinRM)." + Style.RESET_ALL)
+    print("Интерактивный ввод в нём не передаётся консольным программам: stdin закрыт (EOF),")
+    print("GUI-диалоги недоступны. Терминальный режим (-t) включён автоматически.")
+    print("Ссылку вводить некуда — передайте её аргументом в автоматическом режиме:")
+    print(Fore.CYAN + "  vdl <ссылка> -a" + Style.RESET_ALL)
+    print("Полное меню выбора работает в локальной консоли или при подключении по SSH"
+          + Style.RESET_ALL)
+
+
+def _report_url_prompt_eof(exc):
+    """
+    Сообщение при EOF/ошибке stdin на запросе ссылки. Локально это Ctrl+D —
+    обычный выход; в PS Remoting (WinRM) stdin закрыт всегда, и без этой
+    подсказки пользователь видит немое «Работа прервана» без причины.
+    """
+    log_debug(f"EOF на запросе ссылки (stdin закрыт): {type(exc).__name__}"
+              + (f": {exc}" if str(exc) else ""))
+    if state.PS_REMOTING:
+        print("\n" + Fore.YELLOW + "Работа прервана: ввод недоступен — "
+              "stdin закрыт (сеанс PowerShell Remoting)." + Style.RESET_ALL)
+        print("Передайте ссылку аргументом в автоматическом режиме:")
+        print(Fore.CYAN + "  vdl <ссылка> -a" + Style.RESET_ALL)
+        print("Полное меню выбора — в локальной консоли или по SSH.")
+    else:
+        print("\nРабота прервана.")
+        print("(stdin закрыт: Ctrl+D в терминале или перенаправленный ввод)")
+
+
 def main():
     """
     Главная функция: запускает обработку, парсинг, скачивание.
@@ -390,6 +459,25 @@ def main():
     # (репорт 2026-12-23: пользователь должен видеть путь журнала)
     mode_text = 'pip-установка' if RUN_MODE == 'pip' else 'legacy (запуск из исходников)'
     print(Fore.CYAN + f"Режим: {mode_text}, {APP_NAME} {app_version()}" + Style.RESET_ALL)
+
+    # --- PS Remoting (репорт 2026-12-29): запуск в удалённом сеансе PowerShell
+    # поверх WinRM (Enter-PSSession). Нативным консольным программам stdin там
+    # не подключается — input() сразу получает EOF, GUI-диалоги не открываются.
+    # Вопрос «перейти в терминальный режим?» не задаётся намеренно: при
+    # сломанном вводе упал бы и сам вопрос (на сервере три запуска подряд
+    # завершались мгновенным «Работа прервана»). Вместо вопроса терминальный
+    # режим включается автоматически + печатается подсказка правильного
+    # запуска. Определение стоит до всех интерактивных вопросов
+    # (check_log_size_on_start и др.), чтобы подсказка была видна раньше них. ---
+    state.PS_REMOTING = _detect_ps_remoting()
+    if state.PS_REMOTING:
+        if not state.USER_TERMINAL_MODE:
+            state.USER_TERMINAL_MODE = True
+            log_debug("PS Remoting: терминальный режим включён автоматически "
+                      "(wsmprovhost/winrshost в цепочке родительских процессов)")
+        _report_ps_remoting_notice()
+        log_debug("PS Remoting: удалённый сеанс PowerShell (WinRM) — stdin закрыт, "
+                  "интерактивный ввод недоступен")
     # Расширенный вывод (--verbose, 1.4.0): подсказки при работе и больше
     # служебной информации; см. также state.USER_VERBOSE ниже
     verbose = bool(getattr(args, 'verbose', False))
@@ -428,10 +516,11 @@ def main():
     auto_mode = args.auto
     raw_url = args.url
     # Терминальный режим: все запросы в консоли, без GUI-диалогов
-    # (удалённая консоль PowerShell, сервер без рабочего стола и т.п.)
-    state.USER_TERMINAL_MODE = bool(getattr(args, 'terminal', False))
-    if state.USER_TERMINAL_MODE:
+    # (удалённая консоль PowerShell, сервер без рабочего стола и т.п.).
+    # PS Remoting выше мог уже включить его сам — ключ только подтверждает.
+    if bool(getattr(args, 'terminal', False)):
         log_debug("Режим --terminal: диалоги отключены, все запросы в терминале")
+    state.USER_TERMINAL_MODE = bool(getattr(args, 'terminal', False)) or state.USER_TERMINAL_MODE
 
     # Шапка сеанса в журнале отладки (1.7.0): версия, режим, окружение
     # и действующие настройки (репорт 2026-12-27 - пользователь просил
@@ -528,6 +617,9 @@ def _log_session_header(args, ffmpeg_path):
     log_debug(f"JS-рантайм: {js_txt}; ffmpeg: {ffmpeg_path}")
     log_debug(f"Ключи: auto={int(bool(args.auto))}, terminal={int(state.USER_TERMINAL_MODE)}, "
               f"verbose={int(state.USER_VERBOSE)}")
+    if state.PS_REMOTING:
+        log_debug("PS Remoting (WinRM): удалённый сеанс PowerShell — stdin закрыт, "
+                  "интерактивный ввод недоступен")
     # Действующие настройки: cfg._APPLIED - ключи, перекрытые settings.json
     # пользователя (apply_settings_file возвращает их при импорте config)
     user_keys = set(getattr(cfg, '_APPLIED', []) or [])
@@ -554,9 +646,17 @@ def _session_loop(args, auto_mode, raw_url):
         if not raw_url:
             try:
                 raw_url = input(Fore.CYAN + "Введите ссылку: " + Style.RESET_ALL).strip()
-            except (KeyboardInterrupt, EOFError):
+            except KeyboardInterrupt:
                 # Прерывание на запросе ссылки = выход из скрипта
                 print("\nРабота прервана.")
+                log_debug("Выход: Ctrl+C на запросе ссылки")
+                return
+            except (EOFError, OSError) as e:
+                # EOF на вводе ссылки: локально это Ctrl+D или перенаправленный
+                # ввод, но в PS Remoting (WinRM) stdin закрыт всегда, и input()
+                # падает мгновенно — вместо немого «Работа прервана» объясняем
+                # причину и правильный способ запуска (репорт 2026-12-29)
+                _report_url_prompt_eof(e)
                 return
             if not raw_url:
                 continue
@@ -1302,7 +1402,8 @@ def _session_loop(args, auto_mode, raw_url):
         chapters = info.get("chapters")
         has_chapters = isinstance(chapters, list) and len(chapters) > 0
         try:
-            video_id, audio_id, desired_ext, video_ext, audio_ext, video_codec, audio_codec = choose_format(info['formats'])
+            video_id, audio_id, desired_ext, video_ext, audio_ext, video_codec, audio_codec = choose_format(
+                info['formats'], auto_mode=auto_mode)
         except DownloadError as e:
             err_text = str(e).lower()
             if is_video_unavailable_error(e):
@@ -1333,14 +1434,19 @@ def _session_loop(args, auto_mode, raw_url):
                 "3": ("bestvideo[height<=480]+bestaudio/best",  "≤ 480p"),
                 "4": ("bestvideo[height<=360]+bestaudio/best",  "≤ 360p"),
             }
-            print(Fore.CYAN + "\nВыберите желаемое качество DASH/HLS:" + Style.RESET_ALL)
-            for key, (_, label) in quality_map.items():
-                print(f"{key}: {label}")
-            choice = input(Fore.CYAN + "Номер (Enter = 0): " + Style.RESET_ALL).strip() or "0"
-            selected = quality_map.get(choice, quality_map["0"])
-            video_id = selected[0]
-            log_debug(f"Пользователь выбрал профиль DASH: {video_id}")
-        subtitle_download_options = ask_and_select_subtitles(info)
+            if auto_mode:
+                # --auto: без вопроса, профиль по умолчанию — максимальное
+                # качество (то же, что Enter в интерактивном меню)
+                log_debug("Авто-режим: профиль DASH по умолчанию (максимальное качество)")
+            else:
+                print(Fore.CYAN + "\nВыберите желаемое качество DASH/HLS:" + Style.RESET_ALL)
+                for key, (_, label) in quality_map.items():
+                    print(f"{key}: {label}")
+                choice = input(Fore.CYAN + "Номер (Enter = 0): " + Style.RESET_ALL).strip() or "0"
+                selected = quality_map.get(choice, quality_map["0"])
+                video_id = selected[0]
+                log_debug(f"Пользователь выбрал профиль DASH: {video_id}")
+        subtitle_download_options = ask_and_select_subtitles(info, auto_mode=auto_mode)
         save_chapter_file = False
         integrate_chapters = False
         keep_chapter_file = False
@@ -1348,11 +1454,11 @@ def _session_loop(args, auto_mode, raw_url):
         state.USER_INTEGRATE_CHAPTERS = integrate_chapters
         state.USER_KEEP_CHAPTER_FILE = keep_chapter_file
         state.USER_SELECTED_CHAPTER_FILENAME = chapter_filename
-        if has_chapters:
+        if has_chapters and not auto_mode:
             ask_chaps = input(Fore.CYAN + "Видео содержит главы. Сохранить главы в файл? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             save_chapter_file = ask_chaps != "0"
             log_debug(f"Пользователь выбрал сохранить главы: {save_chapter_file}")
-        output_path = select_output_folder()
+        output_path = select_output_folder(auto_mode=auto_mode)
         state.USER_SELECTED_OUTPUT_PATH = output_path
         if saved_list_path and Path(saved_list_path).is_file():
             try:
@@ -1363,6 +1469,7 @@ def _session_loop(args, auto_mode, raw_url):
                 print(Fore.RED + f"Не удалось переместить файл списка: {e}" + Style.RESET_ALL)
         output_format = ask_output_format(
             desired_ext,
+            auto_mode=auto_mode,
             subtitle_options=subtitle_download_options,
             has_chapters=has_chapters
         )
@@ -1374,7 +1481,7 @@ def _session_loop(args, auto_mode, raw_url):
         state.USER_SELECTED_SUB_FORMAT = subtitle_download_options.get('subtitlesformat') if subtitle_download_options else None
         state.USER_INTEGRATE_SUBS = integrate_subs
         state.USER_KEEP_SUB_FILES = keep_sub_files
-        if output_format.lower() == 'mkv' and subtitle_download_options and subtitle_download_options.get('subtitleslangs'):
+        if output_format.lower() == 'mkv' and subtitle_download_options and subtitle_download_options.get('subtitleslangs') and not auto_mode:
             available_langs = subtitle_download_options['subtitleslangs']
             print(Fore.CYAN + "\nКакие субтитры интегрировать в итоговый MKV?"
                     "\n  Введите номера или коды языков (через запятую или пробел)."
@@ -1399,14 +1506,14 @@ def _session_loop(args, auto_mode, raw_url):
                         subs_to_integrate_langs.append(p)
                 integrate_subs = bool(subs_to_integrate_langs)
         log_debug(f"Интеграция субтитров: {integrate_subs}, языки: {subs_to_integrate_langs}, keep files: {keep_sub_files}")
-        if output_format.lower() == 'mkv' and has_chapters:
+        if output_format.lower() == 'mkv' and has_chapters and not auto_mode:
             ask_chaps = input(Fore.CYAN + "Интегрировать главы в MKV? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             integrate_chapters = ask_chaps != "0"
             log_debug(f"Пользователь выбрал интеграцию глав: {integrate_chapters}")
         default_title = info.get('title', 'video')
         safe_title = re.sub(r'[<>:"/\\|?*!]', '', default_title)
         log_debug(f"Оригинальное название видео: '{default_title}', Безопасное название: '{safe_title}'")
-        output_name = ask_output_filename(safe_title, output_path, output_format)
+        output_name = ask_output_filename(safe_title, output_path, output_format, auto_mode=auto_mode)
         state.USER_SELECTED_OUTPUT_NAME = output_name            
         log_debug(f"Финальное имя файла, выбранное пользователем: '{output_name}'")
         if (save_chapter_file or integrate_chapters) and has_chapters:
