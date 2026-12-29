@@ -138,6 +138,10 @@ def import_required(module_name, pypi_name=None):
 # уведомление с готовой командой; обновляет пользователь, когда сам решит.
 # Проверка не чаще раза в сутки: результат (и факт отказа сети) кэшируется
 # в TECH_DIR/update_check.json, неудачная попытка повторяется через час.
+# В кэше хранятся «последняя версия с PyPI» по каждому пакету, а не готовый
+# текст уведомления: перед показом каждая запись сверяется с установленной
+# СЕЙЧАС версией (репорт 2026-12-29: после обновления 1.8.0 → 1.11.0 сутки
+# показывалось устаревшее «Доступно обновление 1.8.0 → 1.10.0» из кэша).
 _UPDATE_CHECK_TTL = 24 * 3600      # успешная проверка действует сутки
 _UPDATE_CHECK_TTL_FAIL = 3600      # неудачная (сеть/PyPI недоступны) - час
 _UPDATE_CHECK_FILE = 'update_check.json'
@@ -156,9 +160,12 @@ def notify_pip_updates(force=False):
     pip-режим, CHECK_VER=1: печатает уведомление о доступных обновлениях
     rex.vdl и yt-dlp с готовой командой обновления. Без автообновления
     (см. комментарий над функцией). Сеть опрашивается не чаще раза в сутки
-    (кэш TECH_DIR/update_check.json; неудачная попытка - раз в час),
-    сохранённое уведомление напоминает о себе при каждом запуске, пока
-    пользователь не обновится. legacy-режим и CHECK_VER=0 выходят сразу.
+    (кэш TECH_DIR/update_check.json; неудачная попытка - раз в час).
+    В кэше хранится «последняя версия с PyPI» по каждому пакету, а не
+    готовый текст: перед показом каждая запись сверяется с установленной
+    СЕЙЧАС версией, поэтому после обновления пакета (в т.ч. vdl -u)
+    напоминание перестаёт показываться сразу, не дожидаясь конца суток.
+    legacy-режим и CHECK_VER=0 выходят сразу.
     """
     if RUN_MODE != 'pip' or not CHECK_VER:
         return
@@ -171,33 +178,73 @@ def notify_pip_updates(force=False):
     except (OSError, ValueError):
         cache = {}
     ttl = _UPDATE_CHECK_TTL if cache.get('ok') else _UPDATE_CHECK_TTL_FAIL
-    if not force and (now - cache.get('ts', 0)) < ttl:
-        messages = cache.get('messages') or []
+    # Кэш годен, только если он в актуальном формате (ключ updates;
+    # messages из версий до 1.11.1 хранил готовый текст с версией на
+    # момент проверки — источник ложных напоминаний после обновления)
+    updates = cache.get('updates')
+    if (not force and (now - cache.get('ts', 0)) < ttl
+            and isinstance(updates, dict)):
+        cache_ts, cache_ok = cache.get('ts', now), bool(cache.get('ok'))
     else:
-        messages = []
+        updates = {}
         ok = True
-        for dist, update_cmd in ((APP_NAME, f'vdl -u (или pip install -U {APP_NAME})'),
-                                 ('yt-dlp', 'pip install -U yt-dlp')):
+        for dist in (APP_NAME, 'yt-dlp'):
             try:
                 installed = get_version(dist)
                 latest = _pypi_latest(dist)
                 if parse_version(installed) < parse_version(latest):
-                    messages.append(
-                        f"[i] Доступно обновление {dist}: {installed} → {latest}"
-                        f"  (обновить: {update_cmd})")
+                    updates[dist] = {'installed': installed, 'latest': latest}
                     log_debug(f"notify_pip_updates: {dist} {installed} < {latest}")
             except Exception as e:
                 # Сеть/PyPI недоступны или пакет не виден в metadata - не
                 # причина прерывать запуск: молча повторим через час.
                 ok = False
                 log_debug(f"notify_pip_updates: не удалось проверить {dist}: {e}")
+        cache_ts, cache_ok = now, ok
         try:
             cache_path.write_text(
-                json.dumps({'ts': now, 'ok': ok, 'messages': messages}),
+                json.dumps({'ts': cache_ts, 'ok': cache_ok, 'updates': updates}),
                 encoding='utf-8')
         except OSError as e:
             log_debug(f"notify_pip_updates: не удалось записать кэш {cache_path}: {e}")
-    for msg in messages:
+    # Пересчёт по установленным сейчас версиям: с момента проверки пакет
+    # могли обновить — устаревшая запись не печатается и вычищается из кэша
+    shown = []
+    kept = {}
+    for dist, update_cmd in ((APP_NAME, f'vdl -u (или pip install -U {APP_NAME})'),
+                             ('yt-dlp', 'pip install -U yt-dlp')):
+        info = updates.get(dist)
+        if not isinstance(info, dict) or not info.get('latest'):
+            continue
+        latest = info['latest']
+        try:
+            installed = get_version(dist)
+        except Exception as e:
+            log_debug(f"notify_pip_updates: не удалось определить версию {dist}: {e}")
+            continue
+        try:
+            applies = parse_version(installed) < parse_version(latest)
+        except Exception as e:
+            log_debug(f"notify_pip_updates: не разобрать версию в кэше ({dist}: {latest}): {e}")
+            continue
+        if applies:
+            kept[dist] = info
+            shown.append(
+                f"[i] Доступно обновление {dist}: {installed} → {latest}"
+                f"  (обновить: {update_cmd})")
+        else:
+            log_debug(f"notify_pip_updates: {dist} уже обновлён ({installed}) — "
+                      f"напоминание из кэша ({latest}) скрыто")
+    if len(kept) != len(updates):
+        # Какая-то запись устарела (пакет обновили после проверки):
+        # вычищаем её, время проверки оставшихся не трогаем
+        try:
+            cache_path.write_text(
+                json.dumps({'ts': cache_ts, 'ok': cache_ok, 'updates': kept}),
+                encoding='utf-8')
+        except OSError as e:
+            log_debug(f"notify_pip_updates: не удалось переписать кэш {cache_path}: {e}")
+    for msg in shown:
         print(Fore.YELLOW + msg + Style.RESET_ALL)
 
 
