@@ -11,7 +11,7 @@ from glob import glob
 from pathlib import Path
 
 from . import state
-from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES
+from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES, SUBTITLE_SLEEP
 from .cookies import get_cookies_for_platform, is_network_error
 from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, yt_dlp
 from .ffmpeg_utils import detect_ffmpeg_path, ffmpeg_exec
@@ -227,6 +227,19 @@ def fallback_download(url):
         log_debug(f"[Fallback] Ошибка при получении HTML-кода: {e}\n{traceback.format_exc()}")
         return
 
+def pphook(d):
+    """Хук постобработки yt-dlp (склейка FFmpegMerger и т.п.) - только в
+    журнал отладки. Раньше между «Файл скачан …f140.m4a» и итоговым файлом
+    не писалось ничего, и пауза на мерджере (репорт 2026-12-29: тормозящая
+    виртуалка - файл склеен, но дальше скрипт не продвигался) была в
+    журнале невидима: непонятно, качается, клеится или зависло."""
+    try:
+        pp = d.get('postprocessor') or '?'
+        status = d.get('status') or '?'
+        log_debug(f"Постобработка yt-dlp: {pp} - {status}")
+    except Exception:
+        pass
+
 def phook(d, last_file_ref, subtitle_options=None, output_name=None, output_path=None):
     """
     Хук для yt-dlp: сохраняет имя скачанного файла.
@@ -353,6 +366,121 @@ def _download_subtitles_manually(info, subtitle_options, output_path, output_nam
     return written
 
 
+def _missing_subtitle_langs(subtitle_options, output_path, output_name):
+    """Языки, чей файл субтитров ещё не лежит рядом с видео (готовым считаем
+    файл больше 1 КБ - та же пороговая проверка, что была перед запуском)."""
+    sub_format = (subtitle_options or {}).get('subtitlesformat', 'srt')
+    missing = []
+    for lang in (subtitle_options or {}).get('subtitleslangs') or []:
+        f = Path(output_path) / f"{output_name}.{lang}.{sub_format}"
+        if not (f.exists() and f.stat().st_size > 1024):
+            missing.append(lang)
+    return missing
+
+
+def _download_subtitles_pass(url, cookie_file_path, info,
+                              subtitle_options, output_path, output_name,
+                              full_tmpl):
+    """
+    Отдельный проход yt-dlp только за субтитрами (skip_download) - после
+    успешного скачивания видео (репорт пользователя 2026-12-29: yt-dlp
+    пишет субтитры ДО скачивания видео, и лимит YouTube 429 на переводных
+    авто-субтитрах (en - оригинал, ru - перевод) срывал всю загрузку, а
+    повтор начинался заново и перекачивал даже уже скаченные языки, ещё
+    подпитывая лимит). Теперь:
+      - повторы идут только по отсутствующим языкам (файл на диске =
+        язык готов, повтор его не трогает);
+      - перед каждым языком пауза SUBTITLE_SLEEP (sleep_interval_subtitles);
+      - при HTTP 429 пауза растёт: 60 -> 120 -> 240 -> 480 -> 600 c (потолок);
+      - отказ субтитров НЕ роняет скачанное видео.
+    Возвращает список языков, которые так и не удалось скачать (пустой = всё
+    на месте). Нормализацию скачанных авто-субтитров делает тот же phook.
+    """
+    if not (subtitle_options.get('writeautomaticsub')
+            or subtitle_options.get('writesubtitles')):
+        return []
+    remaining = _missing_subtitle_langs(subtitle_options, output_path, output_name)
+    if not remaining:
+        log_debug("Субтитры: все файлы уже на месте, отдельный проход не нужен")
+        return []
+
+    sub_format = subtitle_options.get('subtitlesformat', 'srt')
+    last_file = [None]
+    opts = {
+        'skip_download'          : True,
+        'outtmpl'                : full_tmpl,
+        'overwrites'             : True,
+        'quiet'                  : False,
+        'writedescription'       : False,
+        'writeinfojson'          : False,
+        'subtitlesformat'        : sub_format,
+        # Пауза перед каждым языком: без неё второй подряд запрос к endpoint
+        # автоматических субтитров YouTube отвечает 429 (журнал 2026-12-29:
+        # en скачивался, ru сразу за ним - отлуп)
+        'sleep_interval_subtitles': max(0, int(SUBTITLE_SLEEP)),
+        'progress_hooks'         : [lambda d: phook(d, last_file, subtitle_options,
+                                                    output_name, output_path)],
+    }
+    if subtitle_options.get('writesubtitles'):
+        opts['writesubtitles'] = True
+    if subtitle_options.get('writeautomaticsub'):
+        opts['writeautomaticsub'] = True
+    if cookie_file_path:
+        opts['cookiefile'] = cookie_file_path
+
+    # Субтитры - дозагрузка к скачанному видео, а не повод качать его
+    # заново: потолок попыток ниже общего MAX_RETRIES
+    attempts_limit = min(MAX_RETRIES, 5)
+    for attempt in range(1, attempts_limit + 1):
+        opts['subtitleslangs'] = list(remaining)
+        try:
+            print(Fore.CYAN + f"Скачивание субтитров ({', '.join(remaining)}) отдельным проходом..."
+                  + Style.RESET_ALL)
+            log_debug(f"Субтитры отдельным проходом, попытка {attempt}/{attempts_limit}: "
+                      f"{dict(opts, progress_hooks=['phook'])}")
+            with yt_dlp.YoutubeDL(add_js_runtime(dict(opts))) as ydl:
+                ydl.download([url])
+            return _missing_subtitle_langs(subtitle_options, output_path, output_name)
+        except DownloadError as e:
+            err_text = str(e)
+            err_l = err_text.lower()
+            log_debug(f"Субтитры: DownloadError (попытка {attempt}/{attempts_limit}): {err_text}")
+            # «unsafe file extension» (vk.py кладёт название дорожки в ext,
+            # репорт 2026-12-21 23:03) - скачиваем напрямую из info и не
+            # дёргаем yt-dlp повторами: причина воспроизводится каждый раз
+            if ("unsafe file extension" in err_l
+                    or "unusual and will be skipped" in err_l):
+                print(Fore.YELLOW + "yt-dlp отказался писать субтитры с нестандартным "
+                                    "расширением - скачиваю субтитры напрямую..." + Style.RESET_ALL)
+                try:
+                    _download_subtitles_manually(info, subtitle_options, output_path, output_name)
+                except Exception as sub_err:
+                    log_debug(f"Ручное скачивание субтитров упало: {sub_err}")
+                break
+            # Уже скачанные за попытку языки не повторяем
+            remaining = _missing_subtitle_langs(subtitle_options, output_path, output_name)
+            if not remaining:
+                return []
+            if "HTTP Error 429" in err_text or "Too Many Requests" in err_text:
+                if attempt >= attempts_limit:
+                    break       # попытки исчерпаны - зря не ждём
+                pause = min(60 * 2 ** (attempt - 1), 600)
+                print(Fore.YELLOW + f"YouTube ограничивает запросы субтитров (429). "
+                      f"Пауза {pause} с перед повтором ({attempt}/{attempts_limit})..." + Style.RESET_ALL)
+                log_debug(f"Субтитры: HTTP 429, пауза {pause} с перед повтором "
+                          f"({attempt}/{attempts_limit}), остались: {remaining}")
+                time.sleep(pause)
+                continue
+            if attempt < attempts_limit and any(key in err_text for key in (
+                    "HTTP Error 5", "timed out", "connection", "retry")):
+                print(Fore.YELLOW + f"Ошибка загрузки субтитров (попытка {attempt}/{attempts_limit}) - "
+                      f"повтор через 5 с..." + Style.RESET_ALL)
+                time.sleep(5)
+                continue
+            break   # неизвестная ошибка (бот-чек и т.п.) - повторы не помогут
+    return _missing_subtitle_langs(subtitle_options, output_path, output_name)
+
+
 def download_video(
         url, video_id, audio_id,
         output_path, output_name,
@@ -361,7 +489,9 @@ def download_video(
         subtitle_options=None,
         comment_url=None):
     """
-    Скачивает (и, при необходимости, сливает) выбранные потоки.
+    Скачивает (и, при необходимости, сливает) выбранные потоки, затем
+    отдельным проходом докачивает субтитры (репорт 2026-12-29: отказ
+    субтитров, например лимит 429 YouTube, больше не срывает само видео).
     comment_url, если задан, записывается в поле «Комментарий» итогового
     файла (тег COMMENT / атом ©cmt) после успешного скачивания.
     Возвращает путь к итоговому файлу либо None.
@@ -413,6 +543,10 @@ def download_video(
         log_debug(f"Выбран один поток: {format_string}")
 
     # ---------------- 2. Базовые опции yt-dlp --------------------------
+    # Субтитры в этот запуск НЕ добавляем (репорт 2026-12-29): yt-dlp
+    # пишет их ДО скачивания видео, и лимит YouTube 429 на переводных
+    # авто-субтитрах срывал всю загрузку. Видео качается отдельно,
+    # субтитры — отдельным проходом после него (_download_subtitles_pass).
     ydl_opts = {
         'format'           : format_string,
         'outtmpl'          : full_tmpl,
@@ -425,29 +559,6 @@ def download_video(
         'writesubtitles'   : False,
         'progress_hooks'   : [],      # заполним ниже
     }
-
-    # --- Проверка наличия субтитров ---
-    if subtitle_options:
-        sub_format = subtitle_options.get('subtitlesformat', 'srt')
-        langs = subtitle_options.get('subtitleslangs', [])
-        skip_subs = []
-        for lang in langs:
-            sub_file = Path(output_path) / f"{output_name}.{lang}.{sub_format}"
-            if sub_file.exists() and sub_file.stat().st_size > 1024:
-                skip_subs.append(lang)
-        if len(skip_subs) == len(langs):
-            subtitle_options['writesubtitles'] = False
-            subtitle_options['writeautomaticsub'] = False
-        else:
-            subtitle_options['subtitleslangs'] = [lang for lang in langs if lang not in skip_subs]
-        ydl_opts.update(subtitle_options)
-
-    # --- Проверка наличия файла глав ---
-    if subtitle_options and subtitle_options.get('writechapters'):
-        chapter_file = Path(output_path) / f"{output_name}.ffmeta"
-        if chapter_file.exists() and chapter_file.stat().st_size > 512:
-            subtitle_options['writechapters'] = False
-        ydl_opts.update(subtitle_options)
 
     # --- live_from_start для трансляций ---
     try:
@@ -470,48 +581,59 @@ def download_video(
         ydl_opts['cookiefile'] = cookie_file_path
         log_debug(f"cookiefile = {cookie_file_path}")
 
-    if subtitle_options:
-        ydl_opts.update(subtitle_options)
-
     # ---------------- 3. progress-hook & подготовка --------------------
     Path(output_path).mkdir(parents=True, exist_ok=True)
     last_file = [None]
     ydl_opts['progress_hooks'] = [lambda d: phook(d, last_file, subtitle_options, output_name, output_path)]
- 
+    # Лог постобработки (склейка FFmpegMerger): раньше между «Файл скачан …»
+    # и итоговым файлом в журнале не было ничего, и пауза на мерджере
+    # (репорт 2026-12-29) была невидимой
+    ydl_opts['postprocessor_hooks'] = [pphook]
+
     # ---------------- 4. Загрузка с повторами --------------------------
-    subs_fallback_done = False   # субтитры уже сняты с yt-dlp и скачаны вручную
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             log_debug(f"Запуск yt-dlp, попытка {attempt}/{MAX_RETRIES}: {ydl_opts}")
             with yt_dlp.YoutubeDL(add_js_runtime(ydl_opts)) as ydl:
                 ydl.download([url])
+            log_debug(f"yt-dlp завершил работу без ошибок (попытка {attempt}/{MAX_RETRIES})")
 
             # ---- поиск итогового файла ----
+            # После склейки FFmpegMerger исходные .fXXX-файлы удаляются,
+            # поэтому имя берём из папки
             candidate = last_file[0] or full_tmpl.replace('%(ext)s', merge_format)
-            if Path(candidate).is_file():
-                if comment_url:
-                    set_comment_tag(candidate, comment_url)
-                return candidate
+            if not Path(candidate).is_file():
+                candidate = None
+                base_low = output_name.lower()
+                for fn in Path(output_path).iterdir():
+                    if fn.name.lower().startswith(base_low) and fn.name.lower().endswith(f'.{merge_format}'):
+                        candidate = str(fn.resolve())
+                        break
+            if not candidate or not Path(candidate).is_file():
+                log_debug(f"Итоговый файл после скачивания не найден (last_file={last_file[0]!r})")
+                return None
+            log_debug(f"Итоговый файл после скачивания: {candidate}")
 
-            base_low = output_name.lower()
-            for fn in Path(output_path).iterdir():
-                if fn.name.lower().startswith(base_low) and fn.name.lower().endswith(f'.{merge_format}'):
-                    if comment_url:
-                        set_comment_tag(fn.resolve(), comment_url)
-                    return str(fn.resolve())
+            # ---- субтитры отдельным проходом (репорт 2026-12-29) ----
+            if subtitle_options:
+                missing = _download_subtitles_pass(
+                    url, cookie_file_path, info, subtitle_options,
+                    output_path, output_name, full_tmpl)
+                if missing:
+                    print(Fore.YELLOW + f"Субтитры ({', '.join(missing)}) скачать не удалось: "
+                          f"YouTube ограничивает запросы (HTTP 429). Видео скачано без них; "
+                          f"повторный запуск этого видео дозагрузит только отсутствующие субтитры."
+                          + Style.RESET_ALL)
+                    log_debug(f"Субтитры не скачаны (лимит запросов): {missing}")
 
-            return None
+            if comment_url:
+                set_comment_tag(candidate, comment_url)
+            return candidate
 
         except DownloadError as e:
             err_text = str(e)
             retriable = any(key in err_text for key in (
                 "Got error:", "read,", "Read timed out", "retry", "HTTP Error 5",
-            ))
-
-            # --- Повтор для ошибок загрузки субтитров ---
-            is_subtitle_error = "subtitles" in err_text.lower() or "caption" in err_text.lower()
-            retriable_sub = any(key in err_text for key in (
-                "HTTP Error 429", "Too Many Requests", "HTTP Error 5", "timed out", "connection", "retry"
             ))
 
             log_debug(f"DownloadError: {err_text} (retriable={retriable})")
@@ -528,44 +650,10 @@ def download_video(
                     log_debug(f"Бот-чек при скачивании: подключаю cookiefile {cf} и повторяю")
                     continue
 
-            # --- Субтитры: «unsafe file extension» / «unusual and will be
-            # skipped» — yt-dlp отказывается писать файл субтитров, потому что
-            # экстрактор положил название дорожки в ext записи (vk.py yt-dlp:
-            # «Ru AUTO», журнал 2026-12-21 23:03). При скачивании yt-dlp
-            # извлекает заново, поэтому мусорный ext возвращается каждый раз,
-            # и наш subtitlesformat не спасает. Снимаем субтитры с yt-dlp,
-            # скачиваем их сами из очищенного info и повторяем загрузку
-            # (видео качается без участия субтитров).
-            if ("unsafe file extension" in err_l
-                    or "unusual and will be skipped" in err_l) \
-                    and subtitle_options and not subs_fallback_done:
-                subs_fallback_done = True
-                print(Fore.YELLOW + "yt-dlp отказался писать субтитры с нестандартным "
-                                    "расширением — скачиваю субтитры напрямую…" + Style.RESET_ALL)
-                try:
-                    written = _download_subtitles_manually(
-                        info, subtitle_options, output_path, output_name)
-                except Exception as sub_err:
-                    written = []
-                    log_debug(f"Ручное скачивание субтитров упало: {sub_err}")
-                if written:
-                    ydl_opts['writesubtitles'] = False
-                    ydl_opts['writeautomaticsub'] = False
-                    ydl_opts.pop('subtitleslangs', None)
-                    ydl_opts.pop('subtitlesformat', None)
-                    log_debug("Субтитры скачаны вручную, yt-dlp повторяет загрузку без субтитров")
-                    continue
-                log_debug("Субтитры вручную не скачались — повторяем попытку без изменений")
-
-            if is_subtitle_error and retriable_sub and attempt < MAX_RETRIES:
-                if "HTTP Error 429" in err_text or "Too Many Requests" in err_text:
-                    print(Fore.YELLOW + "Слишком много запросов к субтитрам (429). Ждём 60 секунд..." + Style.RESET_ALL)
-                    log_debug("Получен HTTP 429 при скачивании субтитров, увеличиваем паузу до 60 секунд.")
-                    time.sleep(60)
-                else:
-                    print(Fore.YELLOW + f"Ошибка загрузки субтитров (попытка {attempt}/{MAX_RETRIES}) – повтор через 5 с…" + Style.RESET_ALL)
-                    time.sleep(5)
-                continue
+            # --- Субтитры в этой фазе не участвуют (репорт 2026-12-29):
+            # «unsafe file extension» и HTTP 429 на субтитрах обрабатывает
+            # отдельный проход _download_subtitles_pass после скачивания
+            # видео; раньше повтор из-за субтитров перекачивал и сам видео.
 
             # --- Обработка ошибки HTTP 416 ---
             if "HTTP Error 416" in err_text or "Requested range not satisfiable" in err_text:

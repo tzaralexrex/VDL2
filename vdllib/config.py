@@ -55,6 +55,11 @@ COOKIES_TG = 'cookies_tg.txt'       # Telegram
 
 MAX_RETRIES = 15  # Максимум попыток повторной загрузки при обрывах
 
+SUBTITLE_SLEEP = 5  # Пауза (секунд) перед запросом каждого языка субтитров:
+                   # YouTube лимитирует подряд идущие запросы к endpoint
+                   # автоматических субтитров (HTTP 429, репорт 2026-12-29);
+                   # 0 - без паузы
+
 CHECK_VER = 1  # Проверять обновления (1) или отключить проверку (0); поведение
                # по режимам - см. deps.py: legacy - проверка/автообновление
                # зависимостей при запуске, pip - уведомление о доступных
@@ -74,11 +79,12 @@ LOG_MAX_SIZE = 10              # Предельный размер журнал�
 EDITABLE_SETTINGS = (
     'DEBUG', 'DEBUG_APPEND', 'DEBUG_FILE', 'LOG_DIR', 'LOG_MAX_SIZE', 'InitialDir',
     'PAGE_SIZE', 'PAGE_TIMEOUT', 'MAX_RETRIES', 'YOUTUBE_LANG',
-    'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'CHECK_VER',
+    'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'CHECK_VER', 'SUBTITLE_SLEEP',
 )
 _INT_SETTINGS = {
     'DEBUG', 'DEBUG_APPEND', 'PAGE_SIZE', 'PAGE_TIMEOUT',
     'MAX_RETRIES', 'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'LOG_MAX_SIZE',
+    'SUBTITLE_SLEEP',
 }
 
 

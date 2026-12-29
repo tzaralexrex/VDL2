@@ -49,6 +49,12 @@ def ask_and_select_subtitles(info, auto_mode=False):
 
     selected_langs = []
     download_automatics = set()
+    # Значения для автоматических субтитров инициализируем ДО ветвления:
+    # автоматические языки можно добавить и к выбору вложенных субтитров,
+    # и без этого return ниже падал с NameError (репорт 2026-12-29)
+    normalize_auto_subs = False
+    keep_original_auto_subs = False
+    add_auto_suffix = True   # по умолчанию True
 
     if not use_embedded and not use_auto:
         print(Fore.YELLOW + "Субтитры к видео не обнаружены." + Style.RESET_ALL)
@@ -137,21 +143,18 @@ def ask_and_select_subtitles(info, auto_mode=False):
             return None
         download_automatics.update(selected_langs)
         write_automatic = True if selected_langs else False
-        
-        # Инициализируем переменные ДО условных блоков
-        normalize_auto_subs = False
-        keep_original_auto_subs = False
-        add_auto_suffix = True  # по умолчанию True
-        
-        if write_automatic and not auto_mode:
-            norm_ans = input(Fore.CYAN + "Нормализовать автоматические субтитры (убрать перекрытия таймингов)? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
-            normalize_auto_subs = (norm_ans != "0")
-            if normalize_auto_subs:
-                keep_ans = input(Fore.CYAN + "Сохранять оригинальные автоматические субтитры? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
-                keep_original_auto_subs = (keep_ans == "1")
-            # --- Дописывать ли .auto к автоматическим субтитрам ---
-            auto_suffix_ans = input(Fore.CYAN + "Дописать суффикс .auto к автоматическим субтитрам? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
-            add_auto_suffix = (auto_suffix_ans != "0")
+
+    # Вопросы про автоматические субтитры - общие для обеих веток выбора:
+    # автоматические языки добавляются и к вложенным, и сами по себе
+    if write_automatic and not auto_mode:
+        norm_ans = input(Fore.CYAN + "Нормализовать автоматические субтитры (убрать перекрытия таймингов)? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+        normalize_auto_subs = (norm_ans != "0")
+        if normalize_auto_subs:
+            keep_ans = input(Fore.CYAN + "Сохранять оригинальные автоматические субтитры? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
+            keep_original_auto_subs = (keep_ans == "1")
+        # --- Дописывать ли .auto к автоматическим субтитрам ---
+        auto_suffix_ans = input(Fore.CYAN + "Дописать суффикс .auto к автоматическим субтитрам? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+        add_auto_suffix = (auto_suffix_ans != "0")
 
     print(Fore.GREEN + f"Выбранные языки субтитров: {', '.join(selected_langs)}" + Style.RESET_ALL)
     log_debug(f"Выбранные субтитры: {selected_langs}, автоматические: {sorted(download_automatics)}")

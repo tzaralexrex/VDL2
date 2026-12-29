@@ -51,7 +51,11 @@ def set_comment_tag(filepath, comment):
             log_debug(f"set_comment_tag: файл не найден: {filepath}")
             return False
         tmp = src.with_name(src.stem + ".__tagged__" + src.suffix)
-        ffmpeg_cmd = [ffmpeg_exec(), '-y', '-loglevel', 'error', '-i', str(src),
+        log_debug(f"set_comment_tag: записываю «Комментарий» в {src.name} "
+                  f"({src.stat().st_size} байт, потоки копируются без перекодирования)")
+        # -nostdin: ffmpeg не слушает консоль (на Windows перехват нажатий
+        # и блокировки в медленном окружении, репорт 2026-12-29)
+        ffmpeg_cmd = [ffmpeg_exec(), '-nostdin', '-y', '-loglevel', 'error', '-i', str(src),
                       '-c', 'copy', '-map', '0',
                       '-metadata', f'comment={comment}',
                       str(tmp)]
@@ -116,7 +120,7 @@ def mux_mkv_with_subs_and_chapters(
         return False
 
     # Формируем список входных файлов для ffmpeg корректно (без лишних кавычек)
-    ffmpeg_cmd = [ffmpeg_exec(), '-y', '-loglevel', 'error']
+    ffmpeg_cmd = [ffmpeg_exec(), '-nostdin', '-y', '-loglevel', 'error']
     input_paths = []
 
     # основной входной файл (видео или уже собранный yt-dlp mkv/mp4)

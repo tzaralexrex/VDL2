@@ -222,21 +222,27 @@ def describe_cookie_freshness(path):
 
 # --- Запоминание последнего рабочего куки-файла (репорт 2026-12-27):
 # файлов может быть несколько в разных местах - успешный запоминаем в
-# TECH_DIR/cookies_last.json и начинаем с него следующий запуск. ---
+# TECH_DIR/cookies_last.json и начинаем с него следующий запуск. Вместе с
+# путём храним время использования (репорт 2026-12-29): yt-dlp при каждом
+# использовании сам обновляет файл кук, поэтому «свежесть по дате
+# изменения» рабочий файл перекрывает сам себя - ориентиром служит
+# сохранённый момент: файлы, изменённые ПОСЛЕ него, - свежие экспорты
+# пользователя, они идут в переборе первыми. Формат:
+#   {"платформа": {"path": ..., "used_at": <epoch>}}
+# (старый формат {"платформа": "путь"} тоже читается - без времени). ---
 _LAST_COOKIES_FILE = TECH_DIR / 'cookies_last.json'
 
 
 def remember_working_cookie(platform, path):
-    """Запоминает файл кук, прошедший проверку, для следующих запусков."""
+    """Запоминает файл кук, прошедший проверку, для следующих запусков:
+    путь + время использования (для приоритета свежих экспортов)."""
     try:
         data = {}
         if _LAST_COOKIES_FILE.is_file():
             data = json.loads(_LAST_COOKIES_FILE.read_text(encoding='utf-8'))
         if not isinstance(data, dict):
             data = {}
-        if data.get(platform) == str(path):
-            return
-        data[platform] = str(path)
+        data[platform] = {'path': str(path), 'used_at': int(time.time())}
         _LAST_COOKIES_FILE.parent.mkdir(parents=True, exist_ok=True)
         _LAST_COOKIES_FILE.write_text(
             json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding='utf-8')
@@ -258,17 +264,30 @@ def forget_working_cookie(platform):
         log_debug(f"forget_working_cookie: не удалось обновить cookies_last.json: {e}")
 
 
-def get_last_working_cookie(platform):
-    """Путь к последнему рабочему файлу кук платформы, если он ещё существует."""
+def _last_cookie_state(platform):
+    """(путь, epoch-время последнего использования) рабочего файла кук
+    платформы либо (None, None). Понимает и старый формат без времени."""
     try:
         if _LAST_COOKIES_FILE.is_file():
             data = json.loads(_LAST_COOKIES_FILE.read_text(encoding='utf-8'))
-            p = data.get(platform) if isinstance(data, dict) else None
-            if p and Path(p).is_file():
-                return str(Path(p).resolve())
+            if isinstance(data, dict):
+                entry = data.get(platform)
+                if isinstance(entry, dict):
+                    p, used_at = entry.get('path'), entry.get('used_at')
+                    if p and Path(p).is_file():
+                        if not isinstance(used_at, (int, float)) or isinstance(used_at, bool):
+                            used_at = None
+                        return str(Path(p).resolve()), used_at
+                elif isinstance(entry, str) and Path(entry).is_file():
+                    return str(Path(entry).resolve()), None
     except (OSError, ValueError):
         pass
-    return None
+    return None, None
+
+
+def get_last_working_cookie(platform):
+    """Путь к последнему рабочему файлу кук платформы, если он ещё существует."""
+    return _last_cookie_state(platform)[0]
 
 
 def _cookie_fresh_sort_key(entry):
@@ -316,28 +335,73 @@ def discover_cookie_candidates():
 
 def _cookie_candidates(platform, cookie_file):
     """
-    Кандидаты-файлы кук платформы в порядке проверки: последний рабочий
-    (cookies_last.json) -> канонический (как передан вызывающим) ->
-    найденные универсальным поиском (свежие вперёд). Дубли исключаются.
+    Кандидаты-файлы кук платформы в порядке проверки (репорт 2026-12-29):
+      1) свежие экспорты - файлы, изменённые ПОСЛЕ последнего использования
+         кук (пользователь сохранил новые куки перед сеансом; отличить их от
+         автообновления рабочего файла yt-dlp можно только по сохранённому
+         в cookies_last.json времени использования), из них новее - раньше;
+      2) последний рабочий (гарантированно работал в прошлый сеанс);
+      3) канонический (как передан вызывающим);
+      4) найденные поиском - свежие по экспирациям вперёд, как раньше
+         (репорт 2026-12-27).
+    Дубликаты исключаются.
     """
-    seen, result = [], []
+    last_path, used_at = _last_cookie_state(platform)
 
-    def add(p):
+    # Собираем все уникальные пути кандидатов с датой изменения каждого
+    pool = {}
+
+    def pool_add(p):
         if not p:
             return
         try:
-            key = str(Path(p).resolve())
+            rp = Path(p).resolve()
         except OSError:
             return
-        if key in seen or not Path(p).is_file():
+        if not rp.is_file():
             return
-        seen.append(key)
-        result.append(key)
+        s = str(rp)
+        if s in pool:
+            return
+        try:
+            pool[s] = rp.stat().st_mtime
+        except OSError:
+            pool[s] = 0.0
 
-    add(get_last_working_cookie(platform))
-    add(cookie_file)
-    for p in discover_cookie_candidates().get(platform, []):
-        add(p)
+    pool_add(last_path)
+    pool_add(cookie_file)
+    discovered = discover_cookie_candidates().get(platform, [])
+    for p in discovered:
+        pool_add(p)
+
+    result = []
+
+    def push(p):
+        if p and p not in result:
+            result.append(p)
+
+    # 1) свежие экспорты: изменены позже последнего использования кук
+    # (+1 c запаса на перезапись файла самим yt-dlp в момент проверки)
+    fresh = [p for p, mtime in pool.items()
+             if used_at is not None and mtime > used_at + 1]
+    fresh.sort(key=lambda p: -pool[p])
+    for p in fresh:
+        push(p)
+    # 2) последний рабочий, 3) канонический
+    push(last_path)
+    try:
+        push(str(Path(cookie_file).resolve()) if cookie_file else None)
+    except OSError:
+        pass
+    # 4) остальные - прежний порядок поиска (свежесть экспираций)
+    for p in discovered:
+        try:
+            push(str(Path(p).resolve()))
+        except OSError:
+            pass
+    if fresh:
+        log_debug(f"Куки {platform}: свежие экспорты (изменены после последнего "
+                  f"использования кук) идут в переборе первыми: {fresh}")
     return result
 
 
@@ -515,8 +579,9 @@ def save_cookies_to_netscape_file(cj: http.cookiejar.CookieJar, filename: str):
 
 def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, force_browser: bool = False) -> str | None:
     """
-    Пытается получить куки: сначала перебирает файлы (последний рабочий ->
-    канонический -> найденные поиском, свежие вперёд), затем браузер.
+    Пытается получить куки: сначала перебирает файлы (свежие экспорты -
+    изменённые после последнего использования кук - вперёд, затем последний
+    рабочий, канонический и найденные поиском), затем браузер.
     Возвращает путь к файлу куков, если куки успешно получены/загружены, иначе None.
     Свежие куки из браузера сразу валидируются: в браузере может остаться та же
     просроченная сессия. Если рабочие куки не получены, но авторизация уже
@@ -527,10 +592,13 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
     возвращается без перекачки кук (репорт 2026-12-27).
     Safari на MacOS не поддерживается.
     """
-    # 0. Кандидаты для проверки: последний рабочий -> канонический ->
-    # найденные поиском (свежие по экспирациям вперёд). Файлов может быть
-    # несколько в разных местах - перебираем по очереди, пока какой-нибудь
-    # не пройдёт проверку (репорт 2026-12-27).
+    # 0. Кандидаты для проверки: свежие экспорты (репорт 2026-12-29:
+    # пользователь сохранил новые куки перед сеансом - они и так самые
+    # свежие, идти с последнего использованного файла неправильно) ->
+    # последний рабочий -> канонический -> найденные поиском (свежие по
+    # экспирациям вперёд, репорт 2026-12-27). Файлов может быть несколько
+    # в разных местах - перебираем по очереди, пока какой-нибудь не пройдёт
+    # проверку.
     # Цель СОХРАНЕНИЯ кук из браузера - канонический файл (в pip - папка
     # настроек rex.vdl, в legacy - рядом со скриптом): пользовательские
     # экспорты в Загрузках не перезаписываем.
