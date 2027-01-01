@@ -13,6 +13,7 @@ from .config import COOKIES_GOOGLE, COOKIES_VK, COOKIES_YT, MAX_RETRIES, YOUTUBE
 from .cookies import CookieAuthFatalError, _manual_export_hint
 from .deps import DownloadError, Fore, Style, add_js_runtime, yt_dlp
 from .logger import log_debug
+from .netcall import run_interruptible
 
 # Кэш извлечённой информации: за один прогон get_video_info вызывается
 # несколько раз (выбор формата, проверка live, скачивание), и каждый реальный
@@ -224,8 +225,13 @@ def _get_video_info_uncached(url, platform, cookie_file_path, cookiesfrombrowser
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             log_debug("get_video_info: Перед вызовом ydl.extract_info")
-            with yt_dlp.YoutubeDL(add_js_runtime(ydl_opts)) as ydl:
-                info = ydl.extract_info(url, download=False)
+            # Прерываемый вызов (1.11.5): извлечение сидит в блокирующем чтении
+            # сокета до 20+ с — Ctrl+C (Windows не доставляет сигнал в C-вызов)
+            # теперь срабатывает мгновенно, вызов дорабатывает в фоне.
+            def _extract():
+                with yt_dlp.YoutubeDL(add_js_runtime(ydl_opts)) as ydl:
+                    return ydl.extract_info(url, download=False)
+            info = run_interruptible(_extract, label=f"информация о видео {url}")
             log_debug("get_video_info: После вызова ydl.extract_info")
             if info is None:
                 log_debug("get_video_info: yt-dlp вернул None для info")

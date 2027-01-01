@@ -15,6 +15,7 @@ from . import state
 from .deps import BrowserCookieError, DownloadError, Fore, Style, add_js_runtime, browser_cookie3, yt_dlp
 from .logger import log_debug
 from .modes import APP_DIR, COOKIES_DIR, IS_PIP, TECH_DIR
+from .netcall import run_interruptible
 
 # --- Канонические имена куки-файлов по платформам (config.py) и токены для
 # распознавания платформы по имени файла. ---
@@ -530,8 +531,17 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None,
         # Полная обработка запускает выбор форматов, и залогиненная сессия
         # без PO-токена (YouTube отдаёт пустой список форматов) давала ложное
         # "Requested format is not available" - так «отклонялись» рабочие куки.
-        with yt_dlp.YoutubeDL(add_js_runtime(opts)) as ydl:
-            info = ydl.extract_info(test_url, download=False, process=False)
+        def _extract():
+            with yt_dlp.YoutubeDL(add_js_runtime(opts)) as ydl:
+                return ydl.extract_info(test_url, download=False, process=False)
+        # Прерываемый вызов (1.11.5, репорт 2027-01-01: во время проверки кук
+        # скрипт не реагировал на Ctrl+C, пока пользователь держал кнопки).
+        # Блокирующее чтение сокета на уровне C не получает сигнал — сам вызов
+        # идёт в фоновом потоке, ожидание порезано на короткие порции.
+        # Контекстный менеджер yt-dlp (перезапись куков на выходе) целиком
+        # внутри потока; параллельности со следующей проверкой не возникает
+        # (см. netcall.run_interruptible).
+        info = run_interruptible(_extract, label=f"проверка кук {Path(cookie_path).name}")
         if isinstance(info, dict) and 'entries' not in info and not info.get('formats'):
             print(Fore.YELLOW +
                   "    Примечание: куки приняты, но yt-dlp не получил список форматов "

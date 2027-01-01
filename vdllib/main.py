@@ -203,7 +203,7 @@ def parse_args():
         ),
         epilog=(
             "обновление:  vdl -u — самообновление (движок: pip install -U yt-dlp)\n"
-            "докачка:     vdl -r — продолжить последнюю незавершённую закачку\n"
+            "докачка:     vdl -r — продолжить последнюю незавершённую закачку («r» на запросе — то же)\n"
             "справка:     vdl --help ТЕМА — расширенная: full (весь README), cookie,\n"
             "             settings, install, keys, features, quickstart, lang, debug,\n"
             "             nys, ffmpeg, arch, links; без темы — этот экран\n"
@@ -582,8 +582,9 @@ def main():
                 # Фатальная ошибка скачивания (1.11.3): параметры сохранены
                 # в журнале докачки — вместо выхода возвращаемся к вводу
                 # ссылки (при следующем запуске будет предложена докачка)
-                print(Fore.YELLOW + "\nПараметры недокачанного видео сохранены: при следующем "
-                      "запуске скрипт предложит докачать его. Возврат к вводу ссылки." + Style.RESET_ALL)
+                print(Fore.YELLOW + "\nПараметры недокачанного видео сохранены. Возврат к вводу ссылки: "
+                      "r — продолжить докачку сейчас, или введите новую ссылку "
+                      "(при следующем запуске докачка будет предложена автоматически)." + Style.RESET_ALL)
                 log_debug("Ошибка скачивания: возврат к вводу ссылки (запись в журнале докачки)")
                 raw_url = None
                 continue
@@ -711,6 +712,15 @@ def _session_loop(args, auto_mode, raw_url):
                           "запрос не выполняется (stdin закрыт), завершение")
                 return
             try:
+                # Мягкая подсказка (1.11.5, репорт 2027-01-01): пользователь
+                # вернулся к вводу ссылки, а незавершённая закачка осталась
+                # (прервал ради срочного другого видео / сбой докачки).
+                # Однострочное напоминание + команда «r»: стартовое меню
+                # показывается лишь один раз за сеанс и легко забывается
+                if not auto_mode:
+                    hint = resume.resumable_hint()
+                    if hint:
+                        print(Fore.YELLOW + f"Подсказка: {hint}." + Style.RESET_ALL)
                 raw_url = input(Fore.CYAN + "Введите ссылку: " + Style.RESET_ALL).strip()
             except KeyboardInterrupt:
                 # Прерывание на запросе ссылки = выход из скрипта. Повторные
@@ -732,6 +742,22 @@ def _session_loop(args, auto_mode, raw_url):
                 _report_url_prompt_eof(e)
                 return
             if not raw_url:
+                continue
+            # --- Команда докачки на запросе ссылки (1.11.5): «r»/«resume»/
+            # «докачка» — продолжить последнюю незавершённую закачку прямо
+            # в сеансе, без перезапуска скрипта ---
+            if raw_url.lower() in resume.RESUME_PROMPT_TOKENS:
+                log_debug(f"Команда докачки на запросе ссылки: {raw_url!r}")
+                token = raw_url.lower()
+                raw_url = None   # команда отработана — дальше обычный запрос ссылки
+                try:
+                    resume.run_prompt_command(token, auto_mode)
+                except CookieAuthFatalError as e:
+                    # Куки обязательны и не получились: сообщаем с подсказкой,
+                    # но сеанс не завершаем — пользователь может ввести другую
+                    # ссылку (прерывать его работу было бы слишком жёстко)
+                    print("\n" + Fore.YELLOW + str(e) + Style.RESET_ALL + "\n")
+                    log_debug(f"CookieAuthFatalError при команде докачки r:\n{e}")
                 continue
         else:
             print(Fore.CYAN + f"Ссылка получена из командной строки: {raw_url}" + Style.RESET_ALL)

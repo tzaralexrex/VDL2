@@ -10,8 +10,8 @@ import traceback
 from glob import escape as _glob_escape, glob
 from pathlib import Path
 
-from . import state
-from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES, SUBTITLE_SLEEP
+from . import journal, state
+from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES, NET_WAIT_LIMIT, SUBTITLE_SLEEP
 from .cookies import get_cookies_for_platform, is_network_error
 from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, yt_dlp
 from .ffmpeg_utils import detect_ffmpeg_path, ffmpeg_exec
@@ -19,6 +19,7 @@ from .formats import build_fallback_chain, find_by_format_id
 from .fs_utils import parse_selection
 from .logger import log_debug
 from .muxing import set_comment_tag
+from .netcall import run_interruptible
 from .subtitles import normalize_srt_file
 from .urlutils import check_url_exists
 from .video_info import get_video_info
@@ -29,6 +30,100 @@ from .video_info import get_video_info
 # с теми же параметрами докачал до конца). Потолок отдельных 403-повторов
 # с растущей паузой — 30/60/120 с.
 MAX_403_RETRIES = 3
+
+# --- Отключение сети (1.11.5, репорт 2027-01-01) ---
+# Серия БЫСТРЫХ ошибок соединения (обрыв/10054/DNS) БЕЗ единого скачанного
+# байта — признак отвалившейся сети, а не нестабильного канала (там куски
+# между обрывами докачиваются). После NET_DOWN_THRESHOLD таких неудач подряд
+# включается режим ожидания сети: лёгкая проверка каждые NET_WAIT_STEP секунд,
+# суммарно не дольше NET_WAIT_LIMIT (настройка; 0 — не ждать вовсе, поведение
+# до 1.11.5). Ожидание не расходует MAX_RETRIES — бюджет нестабильного канала
+# (при MAX_RETRIES=500 обрыв сети ждал бы часами). Каждый скачанный кусок
+# восстанавливает бюджет ожидания: флакающий канал качается дальше.
+NET_DOWN_THRESHOLD = 3
+NET_WAIT_STEP = 30
+
+# Классы сетевых исключений requests, захваченные при импорте (в тестах
+# dl.requests подменяют упрощённым объектом без .exceptions — except-клауза
+# не должна зависеть от подмены)
+try:
+    _REQ_NET_EXC = (requests.exceptions.Timeout, requests.exceptions.ConnectionError)
+except Exception:            # requests недоступен/повреждён — классы не нужны
+    _REQ_NET_EXC = ()
+
+
+def _fmt_secs(n) -> str:
+    """Человекочитаемая длительность для сообщений о режиме ожидания."""
+    n = int(n)
+    if n >= 60:
+        return f"{n // 60} мин {n % 60} с" if n % 60 else f"{n // 60} мин"
+    return f"{n} с"
+
+
+def _parts_total(output_path, output_name) -> int:
+    """Суммарный размер временных/промежуточных файлов закачки (.part,
+    .part-Frag<N>, .ytdl, потоки .f<id>.<ext>, папка _frags) — индикатор
+    прогресса между попытками: канал, качающий куски, отличается от
+    отключённой сети ростом этого числа."""
+    rec = {'output_path': str(output_path), 'output_name': str(output_name)}
+    total = 0
+    try:
+        for p in journal.parts_info(rec):
+            try:
+                if p.is_dir():
+                    total += sum(f.stat().st_size for f in p.iterdir() if f.is_file())
+                else:
+                    total += p.stat().st_size
+            except OSError:
+                pass
+    except Exception:
+        pass
+    return total
+
+
+def _probe_network(url) -> bool:
+    """Быстрая проверка доступности сети (1.11.5): ЛЮБОЙ ответ сервера —
+    даже редирект или 4xx/5xx — означает, что сеть поднялась; ошибки
+    соединения/таймаута — всё ещё нет. Вызов прерываемый (netcall),
+    таймаут короткий."""
+    def _head():
+        return requests.head(url, timeout=10, allow_redirects=True)
+    try:
+        run_interruptible(_head, label="проверка доступности сети")
+        return True
+    except KeyboardInterrupt:
+        raise
+    except _REQ_NET_EXC:
+        log_debug("Проверка сети: соединения нет (timeout/обрыв)")
+        return False
+    except Exception as e:
+        # Непонятная ошибка проверки (например, необычная схема URL):
+        # считаем сеть поднятой — следующая реальная попытка рассудит
+        log_debug(f"Проверка сети: непредвиденная ошибка ({e}) — считаем сеть доступной")
+        return True
+
+
+def _wait_for_network(url, budget):
+    """Режим ожидания появления сети (1.11.5): проверка каждые NET_WAIT_STEP с,
+    не дольше budget с. Возвращает (появилась_ли_сеть, сколько_сек_ждали).
+    Ожидание прерывается Ctrl+C (запись закачки сохранена — см. журнал)."""
+    print(Fore.YELLOW + f"\nПохоже, сеть недоступна: {NET_DOWN_THRESHOLD} ошибки соединения "
+          f"подряд без единого скачанного байта — это не нестабильный канал." + Style.RESET_ALL)
+    print(Fore.YELLOW + f"Жду появления сети: проверка каждые {NET_WAIT_STEP} с, не дольше "
+          f"{_fmt_secs(budget)} (Ctrl+C — прервать; попытки не расходуют лимит повторов)."
+          + Style.RESET_ALL)
+    log_debug(f"Ожидание сети: бюджет {int(budget)} с, шаг проверки {NET_WAIT_STEP} с")
+    waited = 0
+    while True:
+        time.sleep(NET_WAIT_STEP)
+        waited += NET_WAIT_STEP
+        if _probe_network(url):
+            print(Fore.GREEN + "Сеть появилась — продолжаю закачку." + Style.RESET_ALL)
+            return True, waited
+        if waited >= budget:
+            return False, waited
+        print(Fore.YELLOW + f"Сеть ещё недоступна — жду (осталось {int(budget - waited)} с)…"
+              + Style.RESET_ALL)
 
 
 def _drop_truncated_stream_files(output_path, output_name, menu_formats):
@@ -678,7 +773,16 @@ def download_video(
 
     # ---------------- 4. Загрузка с повторами --------------------------
     err403_count = 0
-    for attempt in range(1, MAX_RETRIES + 1):
+    # Отключение сети (1.11.5): серия быстрых ошибок соединения без
+    # скачанных байт — не расходует MAX_RETRIES, а ждёт появления сети
+    # в пределах NET_WAIT_LIMIT (каждый скачанный кусок восстанавливает
+    # бюджет ожидания — флакающий канал качается порциями как раньше)
+    net_streak = 0
+    netdown_budget = NET_WAIT_LIMIT
+    prev_size = _parts_total(output_path, output_name)
+    attempt = 0
+    while True:
+        attempt += 1
         try:
             log_debug(f"Запуск yt-dlp, попытка {attempt}/{MAX_RETRIES}: {ydl_opts}")
             with yt_dlp.YoutubeDL(add_js_runtime(ydl_opts)) as ydl:
@@ -899,6 +1003,37 @@ def download_video(
             if is_403 and err403_count >= MAX_403_RETRIES:
                 log_debug(f"HTTP 403: 403-повторы исчерпаны ({err403_count}) — остановка")
                 raise
+
+            # --- Отключение сети (1.11.5, репорт 2027-01-01) ---
+            # «Кластер» повторов: серия быстрых соединительных ошибок
+            # без роста временных файлов = сеть отвалилась, а не флакает.
+            # Проверка ДО счётчика попыток: сгоревший MAX_RETRIES не должен
+            # мешать дождаться сеть (при MAX_RETRIES=500 — см. настройку).
+            size_now = _parts_total(output_path, output_name)
+            if size_now > prev_size:
+                # Канал качает куски между обрывами — «нестабильный»,
+                # это норма: серию обнуляем, бюджет ожидания восстанавливаем
+                net_streak = 0
+                netdown_budget = NET_WAIT_LIMIT
+            elif is_network_error(err_text):
+                net_streak += 1
+            else:
+                net_streak = 0
+            prev_size = max(prev_size, size_now)
+            if net_streak >= NET_DOWN_THRESHOLD and netdown_budget > 0:
+                log_debug(f"Отключение сети: {net_streak} ошибки соединения подряд "
+                          f"без прогресса (временные файлы {size_now} байт) — режим "
+                          f"ожидания сети (бюджет {int(netdown_budget)} с)")
+                net_up, waited = _wait_for_network(url, netdown_budget)
+                netdown_budget -= waited
+                if not net_up:
+                    print(Fore.RED + f"Сеть не появилась за {_fmt_secs(waited)} — останавливаю закачку "
+                          f"(запись сохранена: при следующем запуске будет предложена докачка)."
+                          + Style.RESET_ALL)
+                    raise
+                net_streak = 0
+                attempt = 0   # сеть вернулась — попытки считаем заново, лимит цел
+                continue
             if not (attempt < MAX_RETRIES and (retriable or is_403)):
                 raise
             if is_403:
@@ -936,8 +1071,6 @@ def download_video(
             log_debug(f"Непредвиденная ошибка (попытка {attempt}): {e}\n{traceback.format_exc()}")
             raise
 
-    return None  # если вышли из цикла без успеха
-
 def download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path=None, max_retries=None):
     """
     Скачивает HLS-фрагменты вручную, объединяет их в итоговый файл.
@@ -956,7 +1089,8 @@ def download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path=
         cj.load(ignore_discard=True, ignore_expires=True)
         cookies = requests.utils.dict_from_cookiejar(cj)
 
-    m3u8_resp = requests.get(m3u8_url, timeout=15, cookies=cookies)
+    m3u8_resp = run_interruptible(lambda: requests.get(m3u8_url, timeout=15, cookies=cookies),
+                                  label="манифест m3u8")
     if not m3u8_resp.ok:
         print(Fore.RED + f"Не удалось получить m3u8: {m3u8_url}" + Style.RESET_ALL)
         return None
@@ -975,22 +1109,41 @@ def download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path=
             print(Fore.CYAN + f"Фрагмент {idx}/{len(fragment_urls)} уже скачан — пропускаю." + Style.RESET_ALL)
             continue
         success = False
-        for attempt in range(1, max_retries + 1):
-            try:
-                frag_resp = requests.get(frag_url, timeout=15, cookies=cookies)
-                if frag_resp.ok and frag_resp.content:
-                    tmp_path = frag_path.parent / (frag_path.name + '.tmp')
-                    with open(tmp_path, "wb") as f:
-                        f.write(frag_resp.content)
-                    tmp_path.replace(frag_path)
-                    print(Fore.GREEN + f"Фрагмент {idx}/{len(fragment_urls)} скачан." + Style.RESET_ALL)
-                    success = True
-                    break
-                else:
-                    print(Fore.YELLOW + f"Фрагмент {idx} не скачан (попытка {attempt})." + Style.RESET_ALL)
-            except Exception as e:
-                print(Fore.RED + f"Ошибка скачивания фрагмента {idx} (попытка {attempt}): {e}" + Style.RESET_ALL)
-            time.sleep(2)
+        # Отключение сети (1.11.5): серия сетевых ошибок — сначала ждём
+        # появления сети в пределах бюджета (не расходуя попытки), и только
+        # потом спрашиваем пользователя, как раньше
+        netdown_budget = NET_WAIT_LIMIT
+        while not success:
+            last_err_text = ''
+            for attempt in range(1, max_retries + 1):
+                try:
+                    # Прерываемый вызов (1.11.5): фрагмент может качаться
+                    # минуту и дольше — Ctrl+C должен срабатывать сразу
+                    frag_resp = run_interruptible(
+                        lambda: requests.get(frag_url, timeout=15, cookies=cookies),
+                        label=f"фрагмент {idx}")
+                    if frag_resp.ok and frag_resp.content:
+                        tmp_path = frag_path.parent / (frag_path.name + '.tmp')
+                        with open(tmp_path, "wb") as f:
+                            f.write(frag_resp.content)
+                        tmp_path.replace(frag_path)
+                        print(Fore.GREEN + f"Фрагмент {idx}/{len(fragment_urls)} скачан." + Style.RESET_ALL)
+                        success = True
+                        break
+                    else:
+                        print(Fore.YELLOW + f"Фрагмент {idx} не скачан (попытка {attempt})." + Style.RESET_ALL)
+                except Exception as e:
+                    last_err_text = str(e)
+                    print(Fore.RED + f"Ошибка скачивания фрагмента {idx} (попытка {attempt}): {e}" + Style.RESET_ALL)
+                time.sleep(2)
+            if success:
+                break
+            if last_err_text and is_network_error(last_err_text) and netdown_budget > 0:
+                net_up, waited = _wait_for_network(m3u8_url, netdown_budget)
+                netdown_budget -= waited
+                if net_up:
+                    continue   # сеть вернулась — пробуем фрагмент заново
+            break   # сеть не дождались / ошибка не сетевая — вопрос пользователю
         if not success:
             print(Fore.RED + f"Не удалось скачать фрагмент {idx} после {max_retries} попыток." + Style.RESET_ALL)
             while True:
@@ -1000,7 +1153,9 @@ def download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path=
                     # Снова пробуем max_retries раз
                     for attempt in range(1, max_retries + 1):
                         try:
-                            frag_resp = requests.get(frag_url, timeout=15, cookies=cookies)
+                            frag_resp = run_interruptible(
+                                lambda: requests.get(frag_url, timeout=15, cookies=cookies),
+                                label=f"фрагмент {idx}")
                             if frag_resp.ok and frag_resp.content:
                                 tmp_path = frag_path.parent / (frag_path.name + '.tmp')
                                 with open(tmp_path, "wb") as f:

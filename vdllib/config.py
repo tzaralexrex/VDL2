@@ -60,6 +60,15 @@ SUBTITLE_SLEEP = 5  # Пауза (секунд) перед запросом ка
                    # автоматических субтитров (HTTP 429, репорт 2026-12-29);
                    # 0 - без паузы
 
+NET_WAIT_LIMIT = 600  # Сеть отвалилась (быстрые ошибки соединения без единого
+                   # скачанного байта): сколько секунд максимум ждать её
+                   # появления, проверяя каждые 30 с (1.11.5, репорт 2027-01-01:
+                   # 15 повторов сгорали за минуту, а при MAX_RETRIES=500
+                   # ожидание растянулось бы на часы). Такие попытки НЕ расходуют
+                   # MAX_RETRIES (бюджет нестабильного канала). Каждый скачанный
+                   # кусок восстанавливает бюджет ожидания. 0 - не ждать сеть,
+                   # сразу фатальная ошибка как до 1.11.5
+
 CHECK_VER = 1  # Проверять обновления (1) или отключить проверку (0); поведение
                # по режимам - см. deps.py: legacy - проверка/автообновление
                # зависимостей при запуске, pip - уведомление о доступных
@@ -80,11 +89,12 @@ EDITABLE_SETTINGS = (
     'DEBUG', 'DEBUG_APPEND', 'DEBUG_FILE', 'LOG_DIR', 'LOG_MAX_SIZE', 'InitialDir',
     'PAGE_SIZE', 'PAGE_TIMEOUT', 'MAX_RETRIES', 'YOUTUBE_LANG',
     'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'CHECK_VER', 'SUBTITLE_SLEEP',
+    'NET_WAIT_LIMIT',
 )
 _INT_SETTINGS = {
     'DEBUG', 'DEBUG_APPEND', 'PAGE_SIZE', 'PAGE_TIMEOUT',
     'MAX_RETRIES', 'MIN_DISPLAY_MS', 'INTER_CAPTION_GAP_MS', 'LOG_MAX_SIZE',
-    'SUBTITLE_SLEEP',
+    'SUBTITLE_SLEEP', 'NET_WAIT_LIMIT',
 }
 
 
