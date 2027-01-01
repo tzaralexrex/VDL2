@@ -6,6 +6,7 @@
 # пользователю приходилось вводить ссылку и все параметры заново).
 
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -290,10 +291,11 @@ def offer_startup(args, auto_mode=False) -> bool:
 
 
 def _offer_orphan_cleanup() -> None:
-    """Осиротевшие временные файлы (.part/.ytdl/_frags) в последней папке
-    загрузок, на которые нет записи в журнале докачки (закачки старых
-    версий скрипта): показываем список и предлагаем удалить. Файлы могли
-    остаться и от других программ — по умолчанию ничего не трогаем."""
+    """Осиротевшие временные файлы (.part, .part-Frag<N>, .ytdl, скачанные
+    до склейки потоки .f<id>.<ext>, папки _frags) в последней папке загрузок,
+    на которые нет записи в журнале докачки (закачки старых версий скрипта):
+    показываем список и предлагаем удалить. Файлы могли остаться и от других
+    программ — по умолчанию ничего не трогаем."""
     last = _last_dir()
     if not last or not Path(last).is_dir():
         return
@@ -312,7 +314,12 @@ def _offer_orphan_cleanup() -> None:
         return
     for e in entries:
         low = e.name.lower()
-        if low.endswith('.part') or low.endswith('.ytdl') or (e.is_dir() and low.endswith('_frags')):
+        # Полный набор имён временных/промежуточных файлов yt-dlp (1.11.4,
+        # репорт 2027-01-01); языковые суффиксы .en.srt под маску потока
+        # .f<цифры> не попадают
+        if (low.endswith('.part') or '.part-frag' in low or low.endswith('.ytdl')
+                or re.search(r'\.f\d+\.[a-z0-9]{1,5}$', low)
+                or (e.is_dir() and low.endswith('_frags'))):
             if any(low.startswith(c) for c in covered):
                 continue
             orphans.append(e)

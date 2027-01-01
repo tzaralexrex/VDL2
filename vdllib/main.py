@@ -546,6 +546,16 @@ def main():
         except CookieAuthFatalError as e:
             print("\n" + Fore.YELLOW + str(e) + Style.RESET_ALL + "\n")
             log_debug(f"CookieAuthFatalError: завершение с подсказкой:\n{e}")
+        except (KeyboardInterrupt, EOFError):
+            # Ctrl+C во время докачки -r (репорт 2027-01-01: вылетал питоновский
+            # трейсбек) — чистое завершение; запись в журнале сохранена,
+            # следующий запуск снова предложит докачку
+            try:
+                print("\n" + Fore.YELLOW + "Работа прервана." + Style.RESET_ALL)
+                print(Fore.YELLOW + "Запись о закачке сохранена: «vdl -r» продолжит её при следующем запуске." + Style.RESET_ALL)
+                log_debug("Докачка (-r): прервана пользователем, запись сохранена")
+            except KeyboardInterrupt:
+                pass
         _offer_open_outputs(auto_mode)
         return
 
@@ -596,8 +606,13 @@ def main():
             _offer_open_outputs(auto_mode)
             break
         except (KeyboardInterrupt, EOFError):
-            print("\n" + Fore.YELLOW + "Прервано — возврат к вводу ссылки (Ctrl+C на запросе ссылки — выход)." + Style.RESET_ALL)
-            log_debug("Прерывание Ctrl+C во время обработки: возврат к вводу ссылки")
+            # Повторный Ctrl+C, пришедший пока печатается это сообщение, не
+            # должен вылетать трейсбеком наверх (репорт 2027-01-01)
+            try:
+                print("\n" + Fore.YELLOW + "Прервано — возврат к вводу ссылки (Ctrl+C на запросе ссылки — выход)." + Style.RESET_ALL)
+                log_debug("Прерывание Ctrl+C во время обработки: возврат к вводу ссылки")
+            except KeyboardInterrupt:
+                pass
             raw_url = None
 
 
@@ -698,7 +713,15 @@ def _session_loop(args, auto_mode, raw_url):
             try:
                 raw_url = input(Fore.CYAN + "Введите ссылку: " + Style.RESET_ALL).strip()
             except KeyboardInterrupt:
-                # Прерывание на запросе ссылки = выход из скрипта
+                # Прерывание на запросе ссылки = выход из скрипта. Повторные
+                # Ctrl+C не должны прерывать САМ выход (репорт 2027-01-01:
+                # серия нажатий гоняла цикл «Введите ссылку -> Работа прервана
+                # -> Прервано — возврат» по кругу, скрипт не выходил): после
+                # первого Ctrl+C глушим SIGINT до конца процесса — мы выходим
+                try:
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+                except (ValueError, OSError):
+                    pass  # не главный поток и т.п. — выходим как получится
                 print("\nРабота прервана.")
                 log_debug("Выход: Ctrl+C на запросе ссылки")
                 return

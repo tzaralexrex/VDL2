@@ -98,9 +98,18 @@ def final_target(record) -> Path:
 
 
 def parts_info(record) -> list:
-    """Недокачанные временные файлы yt-dlp этой записи: <имя>*.part,
-    <имя>*.ytdl и папка HLS-фрагментов <имя>_frags. Имя экранируется:
-    названия видео могут содержать [ ] — для glob это спецсимволы."""
+    """Недокачанные временные файлы yt-dlp этой записи (1.11.4 — полный
+    набор имён; репорт 2027-01-01: файлы звались не только .part):
+      <имя>*.part          — незавершённая закачка потока;
+      <имя>*.part-Frag<N>  — недокачанный фрагмент HLS/DASH;
+      <имя>*.ytdl          — файл состояния фрагментов;
+      <имя>.f<id>.<ext>    — скачанный поток до склейки (остался при обрыве
+                             на мерджере; до 1.11.4 мог быть битым — пропуск
+                             фрагментов, см. _drop_truncated_stream_files);
+      папка <имя>_frags    — фрагменты ручной HLS-закачки.
+    Языковые суффиксы (.en.srt, .fr.srt) под шаблон не попадают: маска
+    потока — .f + цифра. Имя экранируется: названия видео могут содержать
+    [ ] — для glob это спецсимволы."""
     out_dir = record.get('output_path')
     name = str(record.get('output_name') or '')
     if not out_dir or not name:
@@ -109,11 +118,17 @@ def parts_info(record) -> list:
         import glob as _glob
         base = Path(out_dir)
         esc = _glob.escape(name)
-        found = list(base.glob(esc + '*.part')) + list(base.glob(esc + '*.ytdl'))
+        patterns = [esc + '*.part*',          # .part и .part-Frag<N>
+                    esc + '*.ytdl',
+                    esc + '.f[0-9]*']        # потоки .f270.mp4 и т.п.
+        found = {}
+        for pat in patterns:
+            for p in base.glob(pat):
+                found[p] = p
         frags = base / f"{name}_frags"
         if frags.is_dir():
-            found.append(frags)
-        return found
+            found[frags] = frags
+        return sorted(found.values(), key=lambda p: p.name)
     except Exception:
         return []
 

@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 import traceback
-from glob import glob
+from glob import escape as _glob_escape, glob
 from pathlib import Path
 
 from . import state
@@ -29,6 +29,69 @@ from .video_info import get_video_info
 # с теми же параметрами докачал до конца). Потолок отдельных 403-повторов
 # с растущей паузой — 30/60/120 с.
 MAX_403_RETRIES = 3
+
+
+def _drop_truncated_stream_files(output_path, output_name, menu_formats):
+    """
+    Удаляет НЕДОКАЧАННЫЕ промежуточные файлы потоков <имя>.f<id>.<ext> (без .part)
+    перед запуском yt-dlp (1.11.4, репорт 2027-01-01).
+
+    yt-dlp считает существующий файл без .part «уже скачанным» и не
+    перекачивает его (FileDownloader.download: continuedl + существующий
+    файл — независимо от overwrites). Но до 1.11.4 обрыв сети при фрагментной
+    закачке (HLS) «завершал» скачивание пропуском недоступных фрагментов
+    (skip_unavailable_fragments по умолчанию включён) — файл без .part
+    оставался БИТЫМ и при докачке уходил бы в итоговый контейнер. Признак
+    недокачанности — размер заметно меньше ожидаемого (filesize или
+    filesize_approx из меню форматов); вместе с файлом удаляются и остатки
+    состояния (.ytdl, .part-Frag*). Полный размер (обрыв был уже на склейке),
+    идущий рядом .part (обычная докачка) или неизвестный ожидаемый размер —
+    файл не трогаем. Возвращает список удалённых путей.
+    """
+    removed = []
+    seen = set()
+    for fmt in menu_formats or []:
+        fid = fmt.get('format_id') if isinstance(fmt, dict) else None
+        if not fid or str(fid) in seen:
+            continue
+        seen.add(str(fid))
+        ext = str(fmt.get('ext') or '')
+        if not ext:
+            continue
+        stream_file = Path(output_path) / f"{output_name}.f{fid}.{ext}"
+        try:
+            if not stream_file.is_file():
+                continue
+            if Path(str(stream_file) + '.part').exists():
+                continue   # рядом .part — yt-dlp продолжит с него, всё честно
+            expected = fmt.get('filesize') or fmt.get('filesize_approx')
+            if not expected:
+                continue   # размер неизвестен — доверяем yt-dlp
+            actual = stream_file.stat().st_size
+            if actual >= int(expected) * 0.98:
+                continue   # поток скачан целиком (обрыв на склейке) — используем
+        except OSError:
+            continue
+        # Битый недокачанный файл (пропуск фрагментов до 1.11.4): удаляем
+        # его и остатки состояния, чтобы yt-dlp скачал поток заново
+        victims = [stream_file,
+                   Path(str(stream_file) + '.ytdl'),
+                   Path(str(stream_file) + '.temp')]
+        try:
+            victims += Path(output_path).glob(
+                _glob_escape(f"{output_name}.f{fid}.{ext}") + '.part-Frag*')
+        except Exception:
+            pass
+        for v in victims:
+            try:
+                if v.is_file():
+                    v.unlink()
+                    removed.append(str(v))
+                    log_debug(f"Удалён недокачанный файл потока (размер меньше ожидаемого): {v} "
+                              f"({actual} байт из ~{expected})")
+            except OSError as e:
+                log_debug(f"Не удалось удалить недокачанный файл потока {v}: {e}")
+    return removed
 
 def fallback_download(url):
     """
@@ -567,6 +630,12 @@ def download_video(
         'ffmpeg_location'  : str(ffmpeg_path),
         'overwrites'       : True,
         'continuedl'       : True,
+        # Обрыв сети не должен «завершать» фрагментную закачку пропуском
+        # недоступных фрагментов (репорт 2027-01-01: при выключенном интернете
+        # yt-dlp сыпал тысячами строк «Skipping fragment N» и «завершил»
+        # скачивание битым файлом без .part, который при докачке считался
+        # готовым). Отключённый пропуск = ошибка уходит в наш цикл повторов
+        'skip_unavailable_fragments': False,
         'writedescription' : False,
         'writeinfojson'    : False,
         'writesubtitles'   : False,
@@ -596,6 +665,10 @@ def download_video(
 
     # ---------------- 3. progress-hook & подготовка --------------------
     Path(output_path).mkdir(parents=True, exist_ok=True)
+    # Битые промежуточные файлы потоков без .part (до 1.11.4 — пропуск
+    # фрагментов при обрыве): yt-dlp счёл бы их готовыми и не перекачал —
+    # проверяем размер и удаляем недокачанные ДО запуска yt-dlp
+    _drop_truncated_stream_files(output_path, output_name, menu_formats)
     last_file = [None]
     ydl_opts['progress_hooks'] = [lambda d: phook(d, last_file, subtitle_options, output_name, output_path)]
     # Лог постобработки (склейка FFmpegMerger): раньше между «Файл скачан …»
@@ -648,7 +721,10 @@ def download_video(
             err_text = str(e)
             retriable = any(key in err_text for key in (
                 "Got error:", "read,", "Read timed out", "retry", "HTTP Error 5",
-            ))
+            )) or is_network_error(err_text)   # 1.11.4: обрыв/10054/TransportError
+            # при извлечении тоже повторяем — обрыв сети не должен ронять
+            # закачку фатально (репорт 2027-01-01: «Unable to download API
+            # page» сразу завершал докачку)
 
             log_debug(f"DownloadError: {err_text} (retriable={retriable})")
 
