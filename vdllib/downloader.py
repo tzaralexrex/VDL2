@@ -23,6 +23,13 @@ from .subtitles import normalize_srt_file
 from .urlutils import check_url_exists
 from .video_info import get_video_info
 
+# HTTP 403 при скачивании (1.11.3): yt-dlp помечает ошибку неповторяемой,
+# но повторный запуск скачивания извлекает свежие ссылки googlevideo и
+# обычно проходит (журнал 2027-01-01: попытка 3 упала с 403, повторный запуск
+# с теми же параметрами докачал до конца). Потолок отдельных 403-повторов
+# с растущей паузой — 30/60/120 с.
+MAX_403_RETRIES = 3
+
 def fallback_download(url):
     """
     Fallback-скачивание: попытка автоматического поиска видео на странице.
@@ -368,12 +375,18 @@ def _download_subtitles_manually(info, subtitle_options, output_path, output_nam
 
 def _missing_subtitle_langs(subtitle_options, output_path, output_name):
     """Языки, чей файл субтитров ещё не лежит рядом с видео (готовым считаем
-    файл больше 1 КБ - та же пороговая проверка, что была перед запуском)."""
+    файл больше 1 КБ - та же пороговая проверка, что была перед запуском).
+    Для автоматических языков годится и переименованный вариант
+    <имя>.<lang>.auto.<fmt> (1.11.3): прежний запуск мог скачать и
+    переименовать субтитры до сбоя — докачка не должна качать их заново."""
     sub_format = (subtitle_options or {}).get('subtitlesformat', 'srt')
+    auto_langs = set((subtitle_options or {}).get('automatic_subtitles_langs') or [])
     missing = []
     for lang in (subtitle_options or {}).get('subtitleslangs') or []:
-        f = Path(output_path) / f"{output_name}.{lang}.{sub_format}"
-        if not (f.exists() and f.stat().st_size > 1024):
+        cands = [Path(output_path) / f"{output_name}.{lang}.{sub_format}"]
+        if lang in auto_langs:
+            cands.append(Path(output_path) / f"{output_name}.{lang}.auto.{sub_format}")
+        if not any(f.exists() and f.stat().st_size > 1024 for f in cands):
             missing.append(lang)
     return missing
 
@@ -591,6 +604,7 @@ def download_video(
     ydl_opts['postprocessor_hooks'] = [pphook]
 
     # ---------------- 4. Загрузка с повторами --------------------------
+    err403_count = 0
     for attempt in range(1, MAX_RETRIES + 1):
         try:
             log_debug(f"Запуск yt-dlp, попытка {attempt}/{MAX_RETRIES}: {ydl_opts}")
@@ -799,32 +813,47 @@ def download_video(
                 except Exception as general_err:
                     log_debug(f"Ошибка в блоке устранения блокировки: {general_err}")
 
-            # --- Обновление куков перед повтором ---
-            if retriable and attempt < MAX_RETRIES:
+            # --- Обновление куков перед повтором / 403-повтор (1.11.3) ---
+            # HTTP 403: yt-dlp считает ошибку неповторяемой, но ссылка
+            # googlevideo могла устареть за время долгой докачки по частям
+            # (или сработал лимит) — новый запуск скачивания извлекает
+            # свежие ссылки и обычно проходит. Повторяем с растущей паузой
+            # 30/60/120 с, потолок MAX_403_RETRIES, затем фатально как раньше.
+            is_403 = ("HTTP Error 403" in err_text) or ("HTTP 403" in err_text)
+            if is_403 and err403_count >= MAX_403_RETRIES:
+                log_debug(f"HTTP 403: 403-повторы исчерпаны ({err403_count}) — остановка")
+                raise
+            if not (attempt < MAX_RETRIES and (retriable or is_403)):
+                raise
+            if is_403:
+                err403_count += 1
+                pause = min(30 * 2 ** (err403_count - 1), 120)
+                print(Fore.YELLOW + f"Сервер ответил 403 (ссылка на поток могла устареть "
+                      f"за время докачки). Повтор через {pause} с со свежей ссылкой "
+                      f"(403-повтор {err403_count}/{MAX_403_RETRIES})…" + Style.RESET_ALL)
+            else:
+                print(Fore.YELLOW + f"Обрыв загрузки (попытка {attempt}/{MAX_RETRIES}) – повтор через 5 с…" + Style.RESET_ALL)
+            if retriable and attempt < MAX_RETRIES and not is_network_error(err_text):
                 # Сетевой сбой (обрыв/таймаут): куки ни при чём, перекачивать их
                 # бессмысленно (репорт 2026-12-27: обрыв 10054 уходил в проверку
                 # кук, падал о тот же мёртвый канал и поднимал «фатальную
                 # авторизацию») - просто повторяем попытку. Только для
                 # поддерживаемых платформ и не-сетевых ошибок обновляем куки.
-                if not is_network_error(err_text):
-                    cookie_map = {
-                        "youtube": COOKIES_YT,
-                        "facebook": COOKIES_FB,
-                        "vimeo": COOKIES_VI,
-                        "rutube": COOKIES_RT,
-                        "vk": COOKIES_VK,
-                    }
-                    if platform in cookie_map:
-                        new_cookie_file = get_cookies_for_platform(platform, cookie_map[platform], url)
-                        if new_cookie_file:
-                            cookie_file_path = new_cookie_file
-                            ydl_opts['cookiefile'] = cookie_file_path
-                            log_debug(f"Перед повтором обновили cookiefile: {cookie_file_path}")
-                print(Fore.YELLOW + f"Обрыв загрузки (попытка {attempt}/{MAX_RETRIES}) – повтор через 5 с…" + Style.RESET_ALL)
-                time.sleep(5)
-                continue
-            else:
-                raise
+                cookie_map = {
+                    "youtube": COOKIES_YT,
+                    "facebook": COOKIES_FB,
+                    "vimeo": COOKIES_VI,
+                    "rutube": COOKIES_RT,
+                    "vk": COOKIES_VK,
+                }
+                if platform in cookie_map:
+                    new_cookie_file = get_cookies_for_platform(platform, cookie_map[platform], url)
+                    if new_cookie_file:
+                        cookie_file_path = new_cookie_file
+                        ydl_opts['cookiefile'] = cookie_file_path
+                        log_debug(f"Перед повтором обновили cookiefile: {cookie_file_path}")
+            time.sleep(pause if is_403 else 5)
+            continue
 
         except Exception as e:
             # Любая другая ошибка – пробрасываем после логирования
@@ -862,13 +891,22 @@ def download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path=
     for idx, frag_url in enumerate(fragment_urls, 1):
         frag_name = f"frag_{idx:04d}.ts"
         frag_path = temp_folder / frag_name
+        # Докачка HLS (1.11.3): фрагмент записывается во временный файл и
+        # переименовывается только после полного получения — существующий
+        # frag_*.ts гарантированно целый, при повторном запуске пропускаем
+        # его и не перекачиваем (обрыв оставлял папку _frags целиком)
+        if frag_path.exists() and frag_path.stat().st_size > 0:
+            print(Fore.CYAN + f"Фрагмент {idx}/{len(fragment_urls)} уже скачан — пропускаю." + Style.RESET_ALL)
+            continue
         success = False
         for attempt in range(1, max_retries + 1):
             try:
                 frag_resp = requests.get(frag_url, timeout=15, cookies=cookies)
                 if frag_resp.ok and frag_resp.content:
-                    with open(frag_path, "wb") as f:
+                    tmp_path = frag_path.parent / (frag_path.name + '.tmp')
+                    with open(tmp_path, "wb") as f:
                         f.write(frag_resp.content)
+                    tmp_path.replace(frag_path)
                     print(Fore.GREEN + f"Фрагмент {idx}/{len(fragment_urls)} скачан." + Style.RESET_ALL)
                     success = True
                     break
@@ -888,8 +926,10 @@ def download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path=
                         try:
                             frag_resp = requests.get(frag_url, timeout=15, cookies=cookies)
                             if frag_resp.ok and frag_resp.content:
-                                with open(frag_path, "wb") as f:
+                                tmp_path = frag_path.parent / (frag_path.name + '.tmp')
+                                with open(tmp_path, "wb") as f:
                                     f.write(frag_resp.content)
+                                tmp_path.replace(frag_path)
                                 print(Fore.GREEN + f"Фрагмент {idx}/{len(fragment_urls)} скачан." + Style.RESET_ALL)
                                 success = True
                                 break

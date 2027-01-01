@@ -14,7 +14,7 @@ import traceback
 from pathlib import Path
 
 from . import config as cfg
-from . import state
+from . import journal, resume, state
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_TG, COOKIES_VI, COOKIES_VK, COOKIES_YT, DEBUG, MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
 from .cookies import CookieAuthFatalError, get_cookies_for_platform
 from .deps import DownloadError, Fore, Style, js_runtime_description, notify_pip_updates, yt_dlp
@@ -203,6 +203,7 @@ def parse_args():
         ),
         epilog=(
             "обновление:  vdl -u — самообновление (движок: pip install -U yt-dlp)\n"
+            "докачка:     vdl -r — продолжить последнюю незавершённую закачку\n"
             "справка:     vdl --help ТЕМА — расширенная: full (весь README), cookie,\n"
             "             settings, install, keys, features, quickstart, lang, debug,\n"
             "             nys, ffmpeg, arch, links; без темы — этот экран\n"
@@ -221,6 +222,8 @@ def parse_args():
     parser.add_argument('--settings', action='store_true', help='Интерактивный редактор настроек: ваши значения пишутся в settings.json (pip - в папке настроек rex.vdl, legacy - рядом с vdl.py) и применяются поверх значений по умолчанию из vdllib/config.py. Самостоятельная операция: после редактора скрипт завершается, ссылка в той же команде не используется')
     parser.add_argument('--version', '-v', action='store_true', help='Показать версию и режим запуска')
     parser.add_argument('--update', '-u', action='store_true', help='Самообновление скрипта (pip — через pip, legacy — из репозитория GitHub); самостоятельная операция, после неё нужен перезапуск')
+    parser.add_argument('--resume', '-r', action='store_true',
+                        help='Продолжить последнюю незавершённую закачку с теми же параметрами; самостоятельная операция, как --settings')
     parser.add_argument('--verbose', action='store_true',
                         help='Расширенный вывод: подсказки при работе, подробные описания опций в --settings, полный README в --help')
     # Свой --help (add_help=False): понимает тему — «vdl --help cookie»,
@@ -260,6 +263,8 @@ def parse_args():
             args.version = True
         if arg.lower() == 'update':
             args.update = True
+        if arg.lower() == 'resume':
+            args.resume = True
         if arg.lower() == 'verbose':
             args.verbose = True
     # help без тире: «vdl help» — краткая справка, «vdl help cookie» — тема
@@ -473,6 +478,15 @@ def main():
         _report_ps_remoting_notice()
         log_debug("PS Remoting: удалённый сеанс PowerShell (WinRM) — stdin закрыт, "
                   "интерактивный ввод недоступен")
+        # Докачка (1.11.3): интерактивное меню здесь невозможно — предлагаем
+        # ключ -r, который работает без stdin
+        unfinished = journal.resumable()
+        if unfinished:
+            u = unfinished[0]
+            print(Fore.YELLOW + f"Найдена незавершённая закачка: «{u.get('title') or u.get('output_name')}» "
+                  f"(папка {u.get('output_path')})." + Style.RESET_ALL)
+            print("Докачать её с прежними параметрами: " + Fore.CYAN + "vdl -r" + Style.RESET_ALL)
+            log_debug("PS Remoting: подсказка о незавершённой закачке (vdl -r)")
     # Расширенный вывод (--verbose, 1.4.0): подсказки при работе и больше
     # служебной информации; см. также state.USER_VERBOSE ниже
     verbose = bool(getattr(args, 'verbose', False))
@@ -522,16 +536,50 @@ def main():
     # больше стартовой информации для отладки)
     _log_session_header(args, ffmpeg_path)
 
+    # --- Ключ -r/--resume (1.11.3): докачать последнюю незавершённую закачку
+    # с прежними параметрами. Самостоятельная операция (как --settings):
+    # ссылка в той же команде не используется. Работает и в удалённом сеансе
+    # PS (WinRM), где интерактивный выбор невозможен. ---
+    if getattr(args, 'resume', False):
+        try:
+            resume.resume_latest(auto_mode)
+        except CookieAuthFatalError as e:
+            print("\n" + Fore.YELLOW + str(e) + Style.RESET_ALL + "\n")
+            log_debug(f"CookieAuthFatalError: завершение с подсказкой:\n{e}")
+        _offer_open_outputs(auto_mode)
+        return
+
     # --- Прерывания (задача 2026-12-26): Ctrl+C во время обработки — прервать
     # текущую операцию и вернуться к вводу ссылки; Ctrl+C/Ctrl+D на самом
     # запросе ссылки — выход («Работа прервана»). После Ctrl+C во время
     # обработки сеанс перезапускается этим внешним циклом. ---
+    resume_offer_shown = False
     while True:
         try:
+            if not resume_offer_shown:
+                resume_offer_shown = True
+                # Докачка незавершённых закачек (1.11.3): предложение до
+                # первого запроса ссылки; только в интерактивном сеансе
+                # (без --auto, без ссылки аргументом, не в PS Remoting —
+                # там выше напечатана подсказка про vdl -r)
+                if resume.offer_startup(args, auto_mode):
+                    _offer_open_outputs(auto_mode)
+                    break
             _session_loop(args, auto_mode, raw_url)
+            failed_download = state.SESSION_FAILED_DOWNLOAD
+            state.SESSION_FAILED_DOWNLOAD = False
+            if failed_download and not auto_mode:
+                # Фатальная ошибка скачивания (1.11.3): параметры сохранены
+                # в журнале докачки — вместо выхода возвращаемся к вводу
+                # ссылки (при следующем запуске будет предложена докачка)
+                print(Fore.YELLOW + "\nПараметры недокачанного видео сохранены: при следующем "
+                      "запуске скрипт предложит докачать его. Возврат к вводу ссылки." + Style.RESET_ALL)
+                log_debug("Ошибка скачивания: возврат к вводу ссылки (запись в журнале докачки)")
+                raw_url = None
+                continue
             # Успешное завершение сеанса — вопрос об открытии папки с
             # результатами (репорт 2026-12-27: в 1.6.0 вопрос стоял только
-            # на выходе через Ctrl+C/Ctrl+D у запроса ссылки, а обычный
+            # на выходе через Ctrl+C/Ctrl+D у запросе ссылки, а обычный
             # сценарий «скачал — сеанс завершился — выход» шёл мимо него:
             # _session_loop обрабатывает один URL и возвращается, обёртка
             # ниже молча выходила. Хук здесь ловит ВСЕ пути завершения:
@@ -755,6 +803,7 @@ def _session_loop(args, auto_mode, raw_url):
     video_codec = ''
     audio_codec = ''
     saved_list_path = None
+    journal_rec = None
 
 #    try:
     # platform и url уже определены выше!
@@ -1521,6 +1570,27 @@ def _session_loop(args, auto_mode, raw_url):
         if (save_chapter_file or integrate_chapters) and has_chapters:
             chapter_filename = Path(output_path) / f"{output_name}.ffmeta"
             save_chapters_to_file(chapters, str(chapter_filename))
+        # Журнал докачки (1.11.3): все параметры сохраняются до запуска
+        # скачивания; запись закрывается после успешного завершения. Обрыв
+        # (Ctrl+C, фатальная ошибка, выключение) — при следующем запуске
+        # будет предложена докачка с теми же параметрами (репорт 2027-01-01)
+        journal_rec = journal.start({
+            'url': url, 'platform': platform,
+            'title': info.get('title') or safe_title,
+            'video_id': video_id, 'audio_id': audio_id,
+            'video_codec': video_codec, 'audio_codec': audio_codec,
+            'output_path': str(output_path), 'output_name': str(output_name),
+            'output_format': output_format,
+            'subtitle_options': subtitle_download_options,
+            'comment_url': url if state.USER_SAVE_SOURCE_URL else None,
+            'integrate_subs': integrate_subs,
+            'subs_to_integrate_langs': list(subs_to_integrate_langs or []),
+            'keep_sub_files': keep_sub_files,
+            'integrate_chapters': integrate_chapters,
+            'keep_chapter_file': keep_chapter_file,
+            'save_chapter_file': save_chapter_file,
+            'chapters': chapters if has_chapters else None,
+        })
         # Запуск загрузки видео
         try:
             downloaded_file = download_video(
@@ -1540,6 +1610,7 @@ def _session_loop(args, auto_mode, raw_url):
             log_debug(f"download_video упал (одиночное видео): {e}")
             print(Fore.RED + f"Ошибка загрузки видео: {str(e)[:300]}" + Style.RESET_ALL)
             downloaded_file = None
+            state.SESSION_FAILED_DOWNLOAD = True
         if downloaded_file:
             print(Fore.GREEN + f"\nВидео успешно скачано: {downloaded_file}" + Style.RESET_ALL)
             _note_completed_output()
@@ -1556,6 +1627,9 @@ def _session_loop(args, auto_mode, raw_url):
                         new_file = Path(output_path) / f"{output_name}.{lang}.auto.{sub_format}"
                         if orig_file.exists():
                             try:
+                                if new_file.exists():
+                                    new_file.unlink()
+                                    log_debug(f"Удалён прежний {new_file.name} перед переименованием (докачка)")
                                 orig_file.rename(new_file)
                                 print(Fore.YELLOW + f"Файл автоматических субтитров переименован: {new_file.name}" + Style.RESET_ALL)
                                 log_debug(f"Переименован файл автоматических субтитров: {orig_file} -> {new_file}")
@@ -1564,6 +1638,7 @@ def _session_loop(args, auto_mode, raw_url):
                                 log_debug(f"Ошибка при переименовании субтитров: {e}")
         else:
             print(Fore.RED + "\nОшибка при скачивании видео." + Style.RESET_ALL)
+            state.SESSION_FAILED_DOWNLOAD = True
 
         if output_format.lower() == 'mkv' and (integrate_subs or integrate_chapters):
             if downloaded_file and Path(downloaded_file).is_file():
@@ -1609,6 +1684,12 @@ def _session_loop(args, auto_mode, raw_url):
                 log_debug("Ошибка: итоговый файл для интеграции не найден.")
         else:
             log_debug("Файл MKV успешно прошёл финальную проверку по всем выбранным опциям.")
+
+    # Журнал докачки (1.11.3): успех — запись закрывается только после
+    # финальной проверки: обрыв на постобработке тоже должен предлагать докачку
+    if journal_rec and 'downloaded_file' in locals() and downloaded_file \
+            and Path(downloaded_file).is_file():
+        journal.finish(journal_rec['id'])
 
 
 # Запуск модулем "python -m vdllib.main" - запасной путь, если консольная

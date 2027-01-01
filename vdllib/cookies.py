@@ -450,6 +450,7 @@ def is_network_error(text: str) -> bool:
         "transporterror", "10054", "10060", "10061", "no route to host",
         "name resolution", "temporary failure", "network is unreachable",
         "incompleteread", "max retries exceeded",
+        "unable to connect", "remote end closed", "remotedisconnected",
     ))
 
 
@@ -551,6 +552,39 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None,
         log_debug(f"cookie_file_is_valid: непредвиденная ошибка:\n{traceback.format_exc()}")
         return (False, str(e)) if return_reason else False
 
+# --- Кэш проверенных куки-файлов (1.11.3) ---
+# cookie_file_is_valid делает реальный сетевой запрос к платформе (yt-dlp
+# extract_info, retries=0). Между повторами скачивания тот же файл
+# проверялся заново и на флакающем интернете занимал по 15-60 с на проверку
+# (журнал 2027-01-01), хотя файл не менялся. Вердикт кэшируется по
+# (путь, mtime, ссылка) на 15 минут: повторные проверки в том же процессе
+# мгновенны, а новый экспорт (изменившийся mtime) или другая ссылка
+# проверяются по-настоящему.
+_VALIDATION_TTL = 15 * 60
+_validation_cache = {}
+
+
+def _cached_validation(platform, cookie_path, test_url):
+    """cookie_file_is_valid с кэшем по (путь, mtime): возвращает (ok, reason)."""
+    try:
+        key = str(Path(cookie_path).resolve())
+        mtime = os.path.getmtime(cookie_path)
+    except OSError:
+        key = str(cookie_path)
+        mtime = None
+    now = time.time()
+    hit = _validation_cache.get(key)
+    if (hit is not None and hit[0] == mtime and hit[2] == (platform, test_url)
+            and (now - hit[1]) < _VALIDATION_TTL):
+        log_debug(f"Кэш проверки куки: {cookie_path} проверен {int(now - hit[1])} с назад — "
+                  f"повторную проверку сетью не делаем")
+        return hit[3]
+    ok, reason = cookie_file_is_valid(platform, cookie_path, test_url=test_url,
+                                       return_reason=True)
+    _validation_cache[key] = (mtime, now, (platform, test_url), (ok, reason))
+    return ok, reason
+
+
 def save_cookies_to_netscape_file(cj: http.cookiejar.CookieJar, filename: str):
     """
     Сохраняет объект CookieJar в файл Netscape-формата, который может быть использован yt-dlp.
@@ -617,8 +651,7 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
                   f"({describe_cookie_freshness(cand)})" + Style.RESET_ALL)
             log_debug(f"[LOG] Проверка куки-файла: {cand} для платформы {platform} "
                       f"по ссылке {url}; свежесть: {describe_cookie_freshness(cand)}")
-            ok, reason = cookie_file_is_valid(platform, cand, test_url=url,
-                                              return_reason=True)
+            ok, reason = _cached_validation(platform, cand, url)
             if ok:
                 print(Fore.CYAN + f"Куки-файл {cand} валиден, используем для {platform.capitalize()}." + Style.RESET_ALL)
                 log_debug(f"Файл куков '{cand}' существует и прошёл проверку. Используем его.")
