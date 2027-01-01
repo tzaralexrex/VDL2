@@ -300,8 +300,6 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
             "avi":  {"mp3", "aac"},
         }
         video_ext = video_fmt["ext"].lower()
-        allowed   = compat.get(video_ext,
-                               {af["ext"] for af in audio_formats})
 
         # выбираем первый совместимый по умолчанию
         # --- Новый способ выбора лучшего совместимого аудиоформата ---

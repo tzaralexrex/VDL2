@@ -17,6 +17,7 @@ from .deps import DownloadError, Fore, Style
 from .downloader import download_video
 from .logger import log_debug
 from .muxing import check_mkv_integrity, mux_mkv_with_subs_and_chapters, save_chapters_to_file
+from .subtitles import rename_auto_subtitle_files
 
 # Та же карта «платформа -> канонический куки-файл», что в main.py (1.11.6:
 # только канонические имена - сам поиск кук универсален и для остальных
@@ -111,34 +112,9 @@ def _delete_record_and_parts(rec) -> None:
 
 
 def _rename_auto_subtitles(rec, output_path, output_name) -> None:
-    """Переименование файлов автоматических субтитров
-    <имя>.<lang>.<fmt> -> <имя>.<lang>.auto.<fmt> — то же, что main.py после
-    скачивания. Цель при наличии заменяется: при докачке .auto-файл мог
-    остаться с прошлого запуска, а Path.rename на Windows не перезаписывает
-    существующее имя."""
-    so = rec.get('subtitle_options') or {}
-    if not so:
-        return
-    auto_suffix = so.get('add_auto_suffix', True)
-    auto_langs = so.get('automatic_subtitles_langs', [])
-    sub_format = so.get('subtitlesformat', 'srt')
-    if not (auto_suffix and output_name and output_path):
-        return
-    for lang in auto_langs:
-        orig_file = Path(output_path) / f"{output_name}.{lang}.{sub_format}"
-        new_file = Path(output_path) / f"{output_name}.{lang}.auto.{sub_format}"
-        if not orig_file.exists():
-            continue
-        try:
-            if new_file.exists():
-                new_file.unlink()
-                log_debug(f"Удалён прежний {new_file.name} перед переименованием (докачка)")
-            orig_file.rename(new_file)
-            print(Fore.YELLOW + f"Файл автоматических субтитров переименован: {new_file.name}" + Style.RESET_ALL)
-            log_debug(f"Переименован файл автоматических субтитров: {orig_file} -> {new_file}")
-        except Exception as e:
-            print(Fore.RED + f"Ошибка при переименовании субтитров: {e}" + Style.RESET_ALL)
-            log_debug(f"Ошибка при переименовании субтитров: {e}")
+    """Переименование файлов автоматических субтитров для записи докачки —
+    тонкая обёртка общего хелпера (1.11.7; раньше была своя копия цикла)."""
+    rename_auto_subtitle_files(output_path, output_name, rec.get('subtitle_options'))
 
 
 def run_resume(rec, auto_mode=False) -> bool:
@@ -160,12 +136,8 @@ def run_resume(rec, auto_mode=False) -> bool:
 
     # Куки — как при обычном сеансе: проверенный файл для платформы.
     # 1.11.6: любой платформы, вплоть до generic (поиск по домену ссылки)
-    cookie_file = None
-    try:
-        cookie_file = get_platform_cookies(platform, url,
-                                            canonical=COOKIE_MAP.get(platform))
-    except CookieAuthFatalError:
-        raise
+    cookie_file = get_platform_cookies(platform, url,
+                                        canonical=COOKIE_MAP.get(platform))
 
     # Файл глав мог не дожить до сбоя — воссоздаём из записи
     chapter_filename = None

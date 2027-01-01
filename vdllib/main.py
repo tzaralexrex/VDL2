@@ -30,7 +30,7 @@ from .output import ask_output_filename, ask_output_format, select_output_folder
 from .playlists import (collect_playlists, collect_user_choices_for_playlists, download_tasks,
                         has_nested_playlists, print_playlist_paginated, print_playlists_tree)
 from .settings import interactive_edit
-from .subtitles import ask_and_select_subtitles
+from .subtitles import ask_and_select_subtitles, rename_auto_subtitle_files
 from .urlutils import (extract_platform_and_url, get_youtube_playlists_url,
                        is_youtube_channel_url, is_youtube_playlists_url)
 from .video_info import get_video_info, is_video_unavailable_error, safe_get_video_info
@@ -1264,7 +1264,6 @@ def _session_loop(args, auto_mode, raw_url):
                         video_fmt_auto = find_best_video(entry_info['formats'], video_ext)
                     if audio_id and not audio_fmt_auto:
                         audio_fmt_auto = find_best_audio(entry_info['formats'], audio_ext)
-                        video_id_auto = video_fmt_auto.get('format_id') if video_fmt_auto else None
                     video_id_auto = video_fmt_auto.get('format_id') if video_fmt_auto else None
                     audio_id_auto = audio_fmt_auto.get('format_id') if audio_fmt_auto else None
                     # ---
@@ -1676,26 +1675,11 @@ def _session_loop(args, auto_mode, raw_url):
             _note_completed_output()
             # --- Переименование автоматических субтитров с .auto ---
             if subtitle_download_options:
-                auto_suffix = subtitle_download_options.get('add_auto_suffix', True)
-                auto_langs = subtitle_download_options.get('automatic_subtitles_langs', [])
-                sub_format = subtitle_download_options.get('subtitlesformat', 'srt')
-                output_name = state.USER_SELECTED_OUTPUT_NAME
-                output_path = state.USER_SELECTED_OUTPUT_PATH
-                if auto_suffix and output_name and output_path:
-                    for lang in auto_langs:
-                        orig_file = Path(output_path) / f"{output_name}.{lang}.{sub_format}"
-                        new_file = Path(output_path) / f"{output_name}.{lang}.auto.{sub_format}"
-                        if orig_file.exists():
-                            try:
-                                if new_file.exists():
-                                    new_file.unlink()
-                                    log_debug(f"Удалён прежний {new_file.name} перед переименованием (докачка)")
-                                orig_file.rename(new_file)
-                                print(Fore.YELLOW + f"Файл автоматических субтитров переименован: {new_file.name}" + Style.RESET_ALL)
-                                log_debug(f"Переименован файл автоматических субтитров: {orig_file} -> {new_file}")
-                            except Exception as e:
-                                print(Fore.RED + f"Ошибка при переименовании субтитров: {e}" + Style.RESET_ALL)
-                                log_debug(f"Ошибка при переименовании субтитров: {e}")
+                # общий хелпер (1.11.7): цель при наличии замещается, как в
+                # докачке — Path.rename на Windows не перезаписывает существующий
+                rename_auto_subtitle_files(
+                    state.USER_SELECTED_OUTPUT_PATH, state.USER_SELECTED_OUTPUT_NAME,
+                    subtitle_download_options)
         else:
             print(Fore.RED + "\nОшибка при скачивании видео." + Style.RESET_ALL)
             state.SESSION_FAILED_DOWNLOAD = True

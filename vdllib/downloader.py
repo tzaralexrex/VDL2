@@ -4,15 +4,16 @@
 
 import http
 import re
+import shutil
 import subprocess
 import time
 import traceback
-from glob import escape as _glob_escape, glob
+from glob import escape as _glob_escape
 from pathlib import Path
 
 from . import journal, state
 from .config import COOKIES_YT, MAX_RETRIES, NET_WAIT_LIMIT, SUBTITLE_SLEEP
-from .cookies import get_platform_cookies, is_network_error
+from .cookies import cookie_candidates_for_url, get_platform_cookies, is_network_error
 from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, yt_dlp
 from .ffmpeg_utils import detect_ffmpeg_path, ffmpeg_exec
 from .formats import build_fallback_chain, find_by_format_id
@@ -212,32 +213,39 @@ def fallback_download(url):
     log_debug(f"[Fallback] Запуск fallback-скачивания для URL: {url}")
 
     try:
-        resp = requests.get(url, timeout=15)
-        if not resp.ok or not resp.text:
+        # 1.11.7: получение HTML прерываемое (netcall, как остальные сетевые
+        # вызовы 1.11.5), а куки-файлы — из УНИВЕРСАЛЬНОГО поиска по домену
+        # ссылки (до 1.11.7 — только текущая папка: файл из Загрузок не
+        # находился, непоследовательность с 1.11.6)
+        resp = run_interruptible(lambda: requests.get(url, timeout=15),
+                                  label="страница fallback")
+        html = None
+        if resp.ok and resp.text:
+            html = resp.text
+        else:
             # --- Пробуем разные куки-файлы для обхода 403 ---
-            cookie_candidates = ["cookies.txt"] + sorted([
-                fname for fname in glob("cookies_*.txt")
-                if fname.lower() != "cookies.txt"
-            ])
+            cookie_candidates = ["cookies.txt"] + [str(p) for p in cookie_candidates_for_url(url)]
             for cookie_file in cookie_candidates:
-                if Path(cookie_file).is_file():
-                    try:
-                        cj = http.cookiejar.MozillaCookieJar(cookie_file)
-                        cj.load(ignore_discard=True, ignore_expires=True)
-                        cookies = requests.utils.dict_from_cookiejar(cj)
-                        resp2 = requests.get(url, timeout=15, cookies=cookies)
-                        if resp2.ok and resp2.text:
-                            print(Fore.GREEN + f"[Fallback] Получено HTML с помощью куки-файла: {cookie_file}" + Style.RESET_ALL)
-                            html = resp2.text
-                            break
-                    except Exception as e:
-                        log_debug(f"[Fallback] Ошибка с куки-файлом {cookie_file}: {e}")
-            else:
+                if not Path(cookie_file).is_file():
+                    continue
+                try:
+                    cj = http.cookiejar.MozillaCookieJar(cookie_file)
+                    cj.load(ignore_discard=True, ignore_expires=True)
+                    cookies = requests.utils.dict_from_cookiejar(cj)
+                    resp2 = run_interruptible(
+                        lambda: requests.get(url, timeout=15, cookies=cookies),
+                        label="страница fallback с куками")
+                    if resp2.ok and resp2.text:
+                        print(Fore.GREEN + f"[Fallback] Получено HTML с помощью куки-файла: {cookie_file}" + Style.RESET_ALL)
+                        html = resp2.text
+                        break
+                except Exception as e:
+                    log_debug(f"[Fallback] Ошибка с куки-файлом {cookie_file}: {e}")
+            if html is None:
                 # Если ни один куки-файл не помог — выводим ошибку
                 print(Fore.RED + f"[Fallback] Не удалось получить HTML-код страницы ({resp.status_code}). Проверьте ссылку или доступность сайта." + Style.RESET_ALL)
                 log_debug(f"[Fallback] Ошибка получения HTML: status={resp.status_code}, url={url}")
                 return
-        html = resp.text
         print(Fore.GREEN + "[Fallback] HTML-код страницы успешно получен." + Style.RESET_ALL)
         log_debug(f"[Fallback] HTML-код страницы получен, длина: {len(html)}")
 
@@ -901,6 +909,7 @@ def download_video(
             # видео; раньше повтор из-за субтитров перекачивал и сам видео.
 
             # --- Обработка ошибки HTTP 416 ---
+            part_416_found = False
             if "HTTP Error 416" in err_text or "Requested range not satisfiable" in err_text:
                 # Попробуем найти .part-файл и сравнить его размер с ожидаемым
                 part_file = None
@@ -937,6 +946,7 @@ def download_video(
                             break
                 log_debug(f"Проверены .part-файлы: {found_parts}")
                 if part_file and final_file:
+                    part_416_found = True
                     part_size = Path(part_file).stat().st_size
                     log_debug(f"Найден .part-файл: {part_file}, размер: {part_size}")
                     try:
@@ -993,7 +1003,18 @@ def download_video(
                         log_debug(f"Ошибка при попытке получить размер видео/аудио: {info_err}")
                 else:
                     log_debug("HTTP 416: .part-файл не найден или не удалось обработать.")
-                # Если не удалось обработать — пробрасываем ошибку дальше
+                # 1.11.7 (аудит): комментарий «продолжаем попытки» был неправдой — код
+                # проваливался в общий raise, и закачка помечалась проваленной ДАЖЕ
+                # ПОСЛЕ переименования готовых .part в итоговые имена. Теперь при
+                # найденном .part продолжаем цикл попыток (не бесконечно: потолок
+                # MAX_RETRIES как у всех): переименованные файлы без .part yt-dlp
+                # считает готовыми и доводит до конца (мерджер для пары),
+                # недокачанные — докачивает с места (continuedl)
+                if part_416_found and attempt < MAX_RETRIES:
+                    log_debug(f"HTTP 416: временные файлы есть — продолжаем попытки "
+                              f"({attempt}/{MAX_RETRIES})")
+                    time.sleep(5)
+                    continue
 
             # Доп. проверка на блокировку .part-файла
             if "being used by another process" in err_text or "access is denied" in err_text.lower():
@@ -1237,14 +1258,10 @@ def download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path=
     try:
         subprocess.run(ffmpeg_cmd, check=True)
         print(Fore.GREEN + f"Видео собрано: {final_file}" + Style.RESET_ALL)
-        # --- Очистка временных файлов ---
-        for frag_file in temp_folder.glob("frag_*.ts"):
-            try:
-                frag_file.unlink()
-            except Exception:
-                pass
-        concat_file.unlink()
-        temp_folder.rmdir()
+        # --- Очистка временных файлов (1.11.7: rmtree с ignore_errors — rmdir
+        # на непустой папке (зависший .tmp от оборванной записи фрагмента)
+        # раньше ронял УСПЕШНУЮ склейку в «Ошибка при объединении») ---
+        shutil.rmtree(temp_folder, ignore_errors=True)
         return str(final_file)
     except Exception as e:
         print(Fore.RED + f"Ошибка при объединении: {e}" + Style.RESET_ALL)

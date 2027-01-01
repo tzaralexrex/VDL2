@@ -200,6 +200,44 @@ def ask_and_select_subtitles(info, auto_mode=False):
         'add_auto_suffix': add_auto_suffix if write_automatic else True  # по умолчанию True
     }
 
+def rename_auto_subtitle_files(output_path, output_name, subtitle_options):
+    """
+    Переименование файлов автоматических субтитров после успешной закачки:
+    <имя>.<lang>.<fmt> -> <имя>.<lang>.auto.<fmt>.
+
+    Цель при наличии ЗАМЕНЯЕТСЯ: Path.rename на Windows не перезаписывает
+    существующий файл (урок 1.11.3), а при докачке/повторной закачке
+    плейлиста .auto-файл мог остаться с прошлого запуска. До 1.11.7 этот
+    блок существовал в трёх копиях (main/resume/playlists), и в плейлистовой
+    замены цели не было — переименование падало с FileExistsError. Возвращает
+    число переименованных файлов.
+    """
+    so = subtitle_options or {}
+    auto_suffix = so.get('add_auto_suffix', True)
+    auto_langs = so.get('automatic_subtitles_langs', [])
+    sub_format = so.get('subtitlesformat', 'srt')
+    renamed = 0
+    if not (auto_suffix and output_name and output_path):
+        return 0
+    for lang in auto_langs:
+        orig_file = Path(output_path) / f"{output_name}.{lang}.{sub_format}"
+        new_file = Path(output_path) / f"{output_name}.{lang}.auto.{sub_format}"
+        if not orig_file.exists():
+            continue
+        try:
+            if new_file.exists():
+                new_file.unlink()
+                log_debug(f"Удалён прежний {new_file.name} перед переименованием")
+            orig_file.rename(new_file)
+            renamed += 1
+            print(Fore.YELLOW + f"Файл автоматических субтитров переименован: {new_file.name}" + Style.RESET_ALL)
+            log_debug(f"Переименован файл автоматических субтитров: {orig_file} -> {new_file}")
+        except Exception as e:
+            print(Fore.RED + f"Ошибка при переименовании субтитров: {e}" + Style.RESET_ALL)
+            log_debug(f"Ошибка при переименовании субтитров: {e}")
+    return renamed
+
+
 def parse_time_to_ms(t: str) -> int:
     """
     Преобразует строку времени SRT в миллисекунды.

@@ -32,11 +32,16 @@ def _safe_copy(obj):
 
 
 def _needs_cookies(err_text):
-    """True, если ошибка похожа на требующую авторизации (куки могут помочь)."""
+    """True, если ошибка похожа на требующую авторизации (куки могут помочь).
+    Точные формулировки возрастного ограничения (урок классификатора
+    2026-12-27, применён в cookies._is_auth_reason, а здесь до 1.11.7
+    оставался голый токен «age»: он матчил «API p-age» в сетевых ошибках
+    и зря поднимал повтор с куками)."""
     t = str(err_text).lower()
     return any(x in t for x in (
-        "sign in", "login", "log in", "members", "private", "age", "bot",
+        "sign in", "login", "log in", "members", "private", "bot",
         "requested format is not available", "only images are available",
+        "age-restricted", "age restricted", "confirm your age",
         "403", "unauthorized",
     ))
 
@@ -387,20 +392,26 @@ def safe_get_video_info(url: str, platform: str, cookie_file_to_use=None):
         # (аналогично добавить попытку cookiesfrombrowser)
         for browser in ("chrome", "firefox"):
             try:
-                log_debug(f"safe_get_video_info: generic: Пробуем cookiesfrombrowser: {browser}")
-                return get_video_info(url, platform, cookiesfrombrowser=browser)
+                # КОРТЕЖ, а не строка (урок 2026-12-21: yt-dlp распаковывает
+                # cookiesfrombrowser посимвольно и строка "chrome" роняет его
+                # с "_parse_browser_specification() takes ... 6 were given";
+                # до 1.11.7 здесь передавалась строка — попытка ломалась
+                # не-DownloadError-исключением до подсказки об авторизации)
+                log_debug(f"safe_get_video_info: generic: Пробуем cookiesfrombrowser: ({browser},)")
+                return get_video_info(url, platform, cookiesfrombrowser=(browser,))
             except DownloadError as err2:
-                log_debug(f"safe_get_video_info: generic: cookiesfrombrowser {browser} не сработал: {err2}")
+                log_debug(f"safe_get_video_info: generic: cookiesfrombrowser ({browser},) не сработал: {err2}")
                 continue
         # --- все попытки провалились ---
         from urllib.parse import urlparse
         site_domain = urlparse(url).hostname or "неизвестный-домен"
-    
-        print(
-            f"\nВаш сайт ({site_domain}) требует авторизации, а попытки с Google/VK cookies не помогли.\n"
-            f"Авторизуйтесь на этом сайте в браузере и сохраните куки в файл "
-            f"cookies.txt (Netscape-формат). Затем поместите его рядом со скриптом и повторите попытку.\n"
-            f"Если ничего не помогло, возможно, ваш сайт просто не поддерживается. Извините.\n"
-        )
-    log_debug(f"generic: авторизация не удалась даже с cookies.txt для {site_domain}")
+
+        # 1.11.7 (аудит): сообщение приведено к единому виду 1.11.6 —
+        # подсказка ручного экспорта с примером имени <домен>_cookies.txt и
+        # путями универсального поиска (раньше упоминались только Google/VK
+        # из текущей папки, что перестало соответствовать реальности)
+        print(Fore.YELLOW + f"\nВаш сайт ({site_domain}) требует авторизации, а автоматически\n"
+              "получить рабочие куки не удалось." + Style.RESET_ALL)
+        print(_manual_export_hint('generic', url))
+    log_debug(f"generic: авторизация не удалась для {site_domain}")
     raise DownloadError(f"Не удалось получить рабочие куки для сайта {site_domain}, видео пропущено.")

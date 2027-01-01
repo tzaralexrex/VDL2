@@ -254,6 +254,41 @@ def discover_cookie_candidates():
     return {k: list(v) for k, v in _discovery_data()[0].items()}
 
 
+def cookie_candidates_for_url(url):
+    """
+    Куки-файлы универсального поиска, подходящие ДОМЕНУ ссылки (1.11.7):
+    та же доменная логика, что у _cookie_candidates, но БЕЗ валидации и
+    браузера - лёгкая подборка для мест, где куки лишь вспомогательная
+    попытка (fallback-режим: обойти 403 при получении HTML страницы).
+    Свежие по дате изменения - вперёд; дубликаты (разные папки) убраны.
+    Раньше fallback брал куки только из текущей папки и не видел файлы,
+    сохранённые в Загрузки/Документы (непоследовательность с 1.11.6).
+    """
+    try:
+        host = (urlparse(url).hostname or '').lower()
+    except ValueError:
+        host = ''
+    if not host:
+        return []
+    _, domain_map = _discovery_data()
+    found = {}
+    for d, paths in domain_map.items():
+        if not _domain_matches(host, d):
+            continue
+        for p in paths:
+            try:
+                key = str(Path(p).resolve())
+            except OSError:
+                continue
+            found[key] = p
+    def _mtime_key(p):
+        try:
+            return -Path(p).stat().st_mtime
+        except OSError:
+            return 0
+    return sorted(found.values(), key=_mtime_key)
+
+
 # --- Свежесть куки-файла по содержимому, без обращения к сайту (репорт
 # 2026-12-27): формат Netscape хранит дату экспирации каждой куки - по ней
 # сортируем кандидатов и показываем состояние файла в журнале. Настоящую

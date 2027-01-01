@@ -17,7 +17,7 @@ from .formats import choose_format, find_best_audio, find_best_video, find_by_fo
 from .fs_utils import get_unique_filename, parse_selection
 from .logger import log_debug
 from .output import ask_output_format
-from .subtitles import ask_and_select_subtitles
+from .subtitles import ask_and_select_subtitles, rename_auto_subtitle_files
 from .ui import wait_keys
 from .video_info import is_video_unavailable_error, safe_get_video_info
 
@@ -95,31 +95,6 @@ def print_playlist_paginated(entries, page_size=PAGE_SIZE, timeout=PAGE_TIMEOUT,
             print(Fore.RED + f"Ошибка при сохранении файла: {e}" + Style.RESET_ALL)
     return saved_list_path
 
-def expand_channel_entries(entries, platform, cookie_file_to_use, level=0):
-    """
-    Рекурсивно раскрывает только разделы/плейлисты, но НЕ делает запросов к каждому видео.
-    Возвращает список элементов, где каждый — это видео (url/id/title), но без подробной info.
-    """
-    expanded = []
-    indent = "  " * level
-    for entry in entries:
-        # Если это раздел/плейлист — раскрываем его
-        if entry.get('_type') == 'playlist' or ('url' in entry and not entry.get('formats') and not entry.get('ie_key') == 'Youtube'):
-            title = entry.get('title') or entry.get('id') or entry.get('url')
-            url = entry.get('url') or entry.get('webpage_url')
-            if url:
-                info = safe_get_video_info(url, platform, cookie_file_to_use)
-                subentries = info.get('entries', [])
-                print(Fore.MAGENTA + f"{indent}→ Найден раздел/плейлист: {title} ({len(subentries)} видео)" + Style.RESET_ALL)
-                expanded.extend(expand_channel_entries(subentries, platform, cookie_file_to_use, level=level+1))
-        # Если это видео (url/id/title), но НЕ плейлист — просто добавляем, не раскрываем!
-        elif entry.get('_type') == 'url' or ('url' in entry and not entry.get('_type')):
-            expanded.append(entry)
-        # Иногда yt-dlp возвращает видео с _type='video' (например, для одиночных видео)
-        elif entry.get('_type') == 'video' or 'formats' in entry:
-            expanded.append(entry)
-    return expanded
-
 def has_nested_playlists(pls):
     """
     Проверяет, есть ли вложенные плейлисты.
@@ -177,174 +152,6 @@ def collect_playlists(entries, platform, cookie_file_to_use, level=0):
         })
     log_debug(f"collect_playlists: playlists на уровне {level}: {str(playlists)[:500]}")
     return playlists
-
-def process_playlists(playlists, output_path, auto_mode, platform, args, cookie_file_to_use, parent_path=""):
-    """
-    Обрабатывает плейлисты: выводит, спрашивает, запускает скачивание.
-    """
-    for pl in playlists:
-        pl_title = pl["title"] or "playlist"
-        print(Fore.MAGENTA + f"\nНачало обработки плейлиста: {pl_title}" + Style.RESET_ALL)        
-        folder = Path(output_path) / re.sub(r'[<>:"/\\|?*!]', '', pl_title)
-        if pl["videos"]:
-            print(Fore.CYAN + f"\nПлейлист: {pl_title} ({len(pl['videos'])} видео)" + Style.RESET_ALL)
-            saved_list_path = print_playlist_paginated(pl["videos"], page_size=PAGE_SIZE, timeout=PAGE_TIMEOUT, playlist_title=pl_title)
-            if saved_list_path and Path(saved_list_path).is_file():
-                try:
-                    dest_path = folder / Path(saved_list_path).name
-                    folder.mkdir(parents=True, exist_ok=True)
-                    shutil.move(saved_list_path, dest_path)
-                    print(Fore.GREEN + f"Список видео перемещён в папку плейлиста: {dest_path}" + Style.RESET_ALL)
-                except Exception as e:
-                    print(Fore.RED + f"Не удалось переместить файл списка: {e}" + Style.RESET_ALL)
-            print(Fore.CYAN + "\nВведите номера видео для скачивания (через запятую, пробелы, диапазоны через тире).\nEnter или 0 — скачать все:" + Style.RESET_ALL)
-            sel = input(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL)
-            selected_indexes = parse_selection(sel, len(pl["videos"]))
-            selected_indexes = sorted(selected_indexes)
-            if not selected_indexes:
-                print(Fore.YELLOW + "Не выбрано ни одного видео. Пропуск плейлиста." + Style.RESET_ALL)
-                continue
-            print(Fore.GREEN + f"Будут скачаны видео: {', '.join(str(i) for i in selected_indexes)}" + Style.RESET_ALL)
-            log_debug(f"Выбраны номера видео для скачивания из '{pl_title}': {selected_indexes}")
-
-            # --- Выбор ручной/автоматический режим для этого подплейлиста ---
-            cmdline_auto_mode = auto_mode
-            local_auto_mode = cmdline_auto_mode
-            if not cmdline_auto_mode:
-                user_auto = input(Fore.CYAN + "\nВыбрать параметры вручную для каждого видео? (1 — вручную, 0 — автоматически, Enter = 0): " + Style.RESET_ALL).strip()
-                local_auto_mode = False if user_auto == '1' else True
-
-            if local_auto_mode:
-                first_idx = selected_indexes[0]
-                entry = pl["videos"][first_idx - 1]
-                entry_url = entry.get('url') or entry.get('webpage_url') or entry.get('id')
-                if not entry_url:
-                    print(Fore.RED + "Не удалось получить ссылку для первого видео. Пропуск." + Style.RESET_ALL)
-                    continue
-                print(Fore.YELLOW + f"\n=== Видео {first_idx} из плейлиста '{pl_title}' (выбор параметров) ===" + Style.RESET_ALL)
-                try:
-                    entry_info = safe_get_video_info(entry_url, platform, cookie_file_to_use)
-                except DownloadError as e:
-                    if is_video_unavailable_error(e):
-                        print(Fore.YELLOW + f"Видео {first_idx} ещё недоступно (премьера/скрыто/удалено). Пропуск." + Style.RESET_ALL)
-                        log_debug(f"Видео {first_idx} недоступно: {e}")
-                        continue
-                    else:
-                        print(f"\n{Fore.RED}Ошибка загрузки видео {first_idx}: {e}{Style.RESET_ALL}")
-                        log_debug(f"Ошибка загрузки видео {first_idx}: {e}")
-                        continue
-                except Exception as e:
-                    print(f"\n{Fore.RED}Непредвидённая ошибка при скачивании видео {first_idx}: {e}{Style.RESET_ALL}")
-                    log_debug(f"Ошибка при скачивании видео {first_idx}: {e}\n{traceback.format_exc()}")
-                    continue
-
-                video_id, audio_id, desired_ext, video_ext, audio_ext, video_codec, audio_codec = choose_format(entry_info['formats'], auto_mode=False, bestvideo=args.bestvideo, bestaudio=args.bestaudio)
-                subtitle_download_options = ask_and_select_subtitles(entry_info, auto_mode=False)
-                chapters = entry_info.get("chapters")
-                has_chapters = isinstance(chapters, list) and len(chapters) > 0
-                output_format = ask_output_format(
-                    desired_ext,
-                    auto_mode=False,
-                    subtitle_options=subtitle_download_options,
-                    has_chapters=has_chapters
-                )
-
-                for idx in selected_indexes:
-                    entry = pl["videos"][idx - 1]
-                    entry_url = entry.get('url') or entry.get('webpage_url') or entry.get('id')
-                    if not entry_url:
-                        print(Fore.RED + f"Не удалось получить ссылку для видео {idx}. Пропуск." + Style.RESET_ALL)
-                        continue
-                    print(Fore.YELLOW + f"\n=== Видео {idx} из плейлиста '{pl_title}' (автоматический режим) ===" + Style.RESET_ALL)
-                    try:
-                        try:
-                            entry_info = safe_get_video_info(entry_url, platform, cookie_file_to_use)
-                        except DownloadError as e:
-                            if is_video_unavailable_error(e):
-                                print(Fore.YELLOW + f"Видео {idx} ещё недоступно (премьера/скрыто/удалено). Пропуск." + Style.RESET_ALL)
-                                log_debug(f"Видео {idx} недоступно: {e}")
-                                continue
-                            else:
-                                print(f"\n{Fore.RED}Ошибка загрузки видео {idx}: {e}{Style.RESET_ALL}")
-                                log_debug(f"Ошибка загрузки видео {idx}: {e}")
-                                continue
-                        except Exception as e:
-                            print(f"\n{Fore.RED}Непредвидённая ошибка при скачивании видео {idx}: {e}{Style.RESET_ALL}")
-                            log_debug(f"Ошибка при скачивании видео {idx}: {e}\n{traceback.format_exc()}")
-                            continue
-                        video_fmt_auto = find_by_format_id(entry_info['formats'], video_id, is_video=True)
-                        audio_fmt_auto = find_by_format_id(entry_info['formats'], audio_id, is_video=False) if audio_id else None
-                        if not video_fmt_auto:
-                            video_fmt_auto = find_best_video(entry_info['formats'], video_ext)
-                        if audio_id and not audio_fmt_auto:
-                            audio_fmt_auto = find_best_audio(entry_info['formats'], audio_ext)
-                        video_id_auto = video_fmt_auto.get('format_id') if video_fmt_auto else None
-                        audio_id_auto = audio_fmt_auto.get('format_id') if audio_fmt_auto else None
-                        default_title = entry_info.get('title', f'video_{idx}')
-                        safe_title = re.sub(r'[<>:"/\\|?*!]', '', default_title)
-                        output_name = get_unique_filename(safe_title, folder, output_format)
-                        downloaded_file = download_video(
-                            entry_url, video_id_auto, audio_id_auto, folder, output_name, output_format,
-                            platform, cookie_file_to_use, subtitle_options=subtitle_download_options,
-                            comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
-                        )
-                        if downloaded_file:
-                            print(Fore.GREEN + f"Видео {idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
-                        else:
-                            print(Fore.RED + f"Ошибка при скачивании видео {idx}." + Style.RESET_ALL)
-                    except Exception as e:
-                        print(f"\n{Fore.RED}Ошибка при скачивании видео {idx}: {e}{Style.RESET_ALL}")
-            else:
-                # --- Ручной режим: параметры для каждого видео ---
-                for idx in selected_indexes:
-                    entry = pl["videos"][idx - 1]
-                    entry_url = entry.get('url') or entry.get('webpage_url') or entry.get('id')
-                    if not entry_url:
-                        print(Fore.RED + f"Не удалось получить ссылку для видео {idx}. Пропуск." + Style.RESET_ALL)
-                        continue
-                    print(Fore.YELLOW + f"\n=== Видео {idx} из плейлиста '{pl_title}' ===" + Style.RESET_ALL)
-                    try:
-                        try:
-                            entry_info = safe_get_video_info(entry_url, platform, cookie_file_to_use)
-                        except DownloadError as e:
-                            if is_video_unavailable_error(e):
-                                print(Fore.YELLOW + f"Видео {idx} ещё недоступно (премьера/скрыто/удалено). Пропуск." + Style.RESET_ALL)
-                                log_debug(f"Видео {idx} недоступно: {e}")
-                                continue
-                            else:
-                                print(f"\n{Fore.RED}Ошибка загрузки видео {idx}: {e}{Style.RESET_ALL}")
-                                log_debug(f"Ошибка загрузки видео {idx}: {e}")
-                                continue
-                        except Exception as e:
-                            print(f"\n{Fore.RED}Непредвидённая ошибка при скачивании видео {idx}: {e}{Style.RESET_ALL}")
-                            log_debug(f"Ошибка при скачивании видео {idx}: {e}\n{traceback.format_exc()}")
-                            continue
-                        video_id, audio_id, desired_ext, video_ext, audio_ext, video_codec, audio_codec = choose_format(entry_info['formats'])
-                        subtitle_download_options = ask_and_select_subtitles(entry_info)
-                        chapters = entry_info.get("chapters")
-                        has_chapters = isinstance(chapters, list) and len(chapters) > 0
-                        output_format = ask_output_format(
-                            desired_ext,
-                            auto_mode=False,
-                            subtitle_options=subtitle_download_options,
-                            has_chapters=has_chapters
-                        )
-                        default_title = entry_info.get('title', f'video_{idx}')
-                        safe_title = re.sub(r'[<>:"/\\|?*!]', '', default_title)
-                        output_name = get_unique_filename(safe_title, folder, output_format)
-                        downloaded_file = download_video(
-                            entry_url, video_id, audio_id, folder, output_name, output_format,
-                            platform, cookie_file_to_use, subtitle_options=subtitle_download_options,
-                            comment_url=entry_url if state.USER_SAVE_SOURCE_URL else None
-                        )
-                        if downloaded_file:
-                            print(Fore.GREEN + f"Видео {idx} успешно скачано: {downloaded_file}" + Style.RESET_ALL)
-                        else:
-                            print(Fore.RED + f"Ошибка при скачивании видео {idx}." + Style.RESET_ALL)
-                    except Exception as e:
-                        print(f"\n{Fore.RED}Ошибка при скачивании видео {idx}: {e}{Style.RESET_ALL}")
-        if pl["sub_playlists"]:
-            process_playlists(pl["sub_playlists"], folder, auto_mode, platform, args, cookie_file_to_use, f"{parent_path}/{pl_title}")
 
 def print_playlists_tree(playlists, level=0):
     """
@@ -627,24 +434,10 @@ def download_tasks(tasks):
         if downloaded_file:
             print(Fore.GREEN + f"Видео успешно скачано: {downloaded_file}" + Style.RESET_ALL)
             # --- Переименование автоматических субтитров с .auto ---
-            subtitle_download_options = task.get("subtitle_options")
-            output_name = output_name  # уже определён выше
-            output_path = task["folder"]
-            if subtitle_download_options:
-                auto_suffix = subtitle_download_options.get('add_auto_suffix', True)
-                auto_langs = subtitle_download_options.get('automatic_subtitles_langs', [])
-                sub_format = subtitle_download_options.get('subtitlesformat', 'srt')
-                if auto_suffix and output_name and output_path:
-                    for lang in auto_langs:
-                        orig_file = Path(output_path) / f"{output_name}.{lang}.{sub_format}"
-                        new_file = Path(output_path) / f"{output_name}.{lang}.auto.{sub_format}"
-                        if orig_file.exists():
-                            try:
-                                orig_file.rename(new_file)
-                                print(Fore.YELLOW + f"Файл автоматических субтитров переименован: {new_file.name}" + Style.RESET_ALL)
-                                log_debug(f"Переименован файл автоматических субтитров: {orig_file} -> {new_file}")
-                            except Exception as e:
-                                print(Fore.RED + f"Ошибка при переименовании субтитров: {e}" + Style.RESET_ALL)
-                                log_debug(f"Ошибка при переименовании субтитров: {e}")
+            # общий хелпер (1.11.7): цель при наличии ЗАМЕНЯЕТСЯ — раньше здесь
+            # был голый Path.rename, и на Windows при повторной закачке
+            # плейлиста существующий .auto ронял переименование
+            rename_auto_subtitle_files(task["folder"], output_name,
+                                       task.get("subtitle_options"))
         else:
             print(Fore.RED + "Ошибка при скачивании видео." + Style.RESET_ALL)

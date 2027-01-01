@@ -117,13 +117,3 @@ def get_unique_filename(base_name, output_path, output_format):
         if not candidate_path.exists():
             return f"{base_name}_{idx}"
         idx += 1
-
-def safe_join(base, *paths):
-    """
-    Безопасно объединяет пути, защищает от path-injection.
-    """
-    # Собирает путь и проверяет, что он внутри base
-    joined = Path(base).resolve().joinpath(*paths).resolve()
-    if not str(joined).startswith(str(Path(base).resolve())):
-        raise ValueError(f"Попытка path-injection: {joined} вне {base}")
-    return str(joined)
