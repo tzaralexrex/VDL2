@@ -10,6 +10,7 @@ import time
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import state
 from .deps import BrowserCookieError, DownloadError, Fore, Style, add_js_runtime, browser_cookie3, yt_dlp
@@ -78,6 +79,52 @@ def _detect_platform_by_name(path: Path):
     return None
 
 
+# --- Домены куки-файла (1.11.6, репорт 2027-01-01) ---
+# Куки для сайта вне списка платформ ищутся по ДОМЕНУ ссылки: из поля «домен»
+# строк Netscape и из имени файла вида «vimeo.com_cookies.txt» (дефолтное
+# имя расширения «Get cookies.txt LOCALLY»). Раньше поиск работал только
+# для шести известных платформ - файлы для остальных сайтов не находились
+# вовсе. Совпадение доменов - лишь КАНДИДАТ: настоящую годность проверяет
+# валидация по ссылке (cookie_file_is_valid).
+_NAME_DOMAIN_RE = re.compile(r'^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$')
+
+
+def _collect_cookie_domains(path: Path):
+    """Все домены куки-файла: из поля «домен» строк Netscape + из имени
+    (vimeo.com_cookies.txt -> vimeo.com). Не поднимает исключений."""
+    domains = set()
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith('#') or '\t' not in line:
+                    continue
+                domain = line.split('\t', 1)[0].strip().lstrip('.').lower()
+                if domain:
+                    domains.add(domain)
+    except OSError:
+        pass
+    for part in path.stem.lower().split('_'):
+        part = part.strip().strip('.')
+        if part and _NAME_DOMAIN_RE.fullmatch(part):
+            domains.add(part)
+    return domains
+
+
+def _domain_matches(host: str, domain: str) -> bool:
+    """Домен куки-файла подходит хосту ссылки: vimeo.com покрывает и
+    player.vimeo.com, и наоборот (щедро - точный фильтр делает валидация)."""
+    host = (host or '').strip().lstrip('.').lower()
+    domain = (domain or '').strip().lstrip('.').lower()
+    if not host or not domain:
+        return False
+    if host.startswith('www.'):
+        host = host[4:]
+    if domain.startswith('www.'):
+        domain = domain[4:]
+    return host == domain or host.endswith('.' + domain) or domain.endswith('.' + host)
+
+
 def _cookie_search_dirs():
     """Папки универсального поиска кук (в порядке приоритета):
     папка настроек rex.vdl (+ её подпапка cookies в pip-режиме), папка
@@ -110,13 +157,101 @@ def _cookie_search_dirs():
     return result
 
 
-# Кэш универсального поиска на сеанс (сброс - reset_discovery_cache())
-_candidates_cache = {}
+# Кэш универсального поиска на сеанс (сброс - reset_discovery_cache()).
+# 1.11.6 (репорт 2027-01-01, сеанс 22:46): кэш был «один раз на сеанс» -
+# первый поиск (обычно youtube) заполнял его, и куки, СОХРАНЁННЫЕ позже
+# в том же сеансе (пользователь получил подсказку об экспорте, сохранил
+# файл и ввёл ссылку заново), не находились до перезапуска скрипта.
+# Теперь каждая папка кэшируется по НАБОРУ (путь, mtime) своих файлов:
+# появление/удаление/перезапись файла меняет набор - папка перечитывается
+# (перечитывается только изменившаяся папка), так что новый файл виден сразу.
+# (Набор файлов надёжнее mtime самой папки: не все файловые системы
+# обновляют его при создании файла.)
+_dir_scan_cache = {}         # папка -> (набор (путь, mtime), [(путь, платформа, домены, каноничность)])
+_discovery_snapshot = None   # (сводный ключ, ({платформа: [пути]}, {домен: [пути]}))
 
 
 def reset_discovery_cache():
     """Сбрасывает кэш универсального поиска кук (для тестов)."""
-    _candidates_cache.clear()
+    global _discovery_snapshot
+    _dir_scan_cache.clear()
+    _discovery_snapshot = None
+
+
+def _scan_search_dir(directory):
+    """Файлы папки с «cookie» в имени + их платформа и домены.
+    Кэшируется по набору (путь, mtime) файлов - см. комментарий у
+    _dir_scan_cache. Возвращает (состояние_папки, записи)."""
+    try:
+        key = str(directory.resolve())
+    except OSError:
+        return (), []
+    try:
+        paths = [p for p in directory.glob('*.txt') if 'cookie' in p.stem.lower()]
+    except OSError:
+        return (), []
+    stated = []
+    for p in paths:
+        try:
+            stated.append((str(p), p.stat().st_mtime))
+        except OSError:
+            stated.append((str(p), 0.0))
+    state = tuple(sorted(stated))
+    hit = _dir_scan_cache.get(key)
+    if hit is not None and hit[0] == state:
+        return state, hit[1]
+    entries = []
+    for p in paths:
+        platform = _detect_platform_by_content(p) or _detect_platform_by_name(p)
+        domains = _collect_cookie_domains(p)
+        canonical = 0 if p.stem.lower().startswith('cookies_') else 1
+        entries.append((p, platform, domains, canonical))
+    _dir_scan_cache[key] = (state, entries)
+    return state, entries
+
+
+def _discovery_data():
+    """Снимок универсального поиска: ({платформа: [пути по свежести]},
+    {домен: [пути]}). Пересобирается, когда изменилась хоть одна папка
+    поиска (файл сохранили/удалили/перезаписали посреди сеанса)."""
+    global _discovery_snapshot
+    dirs = _cookie_search_dirs()
+    combined = []
+    for d in dirs:
+        try:
+            key = str(d.resolve())
+        except OSError:
+            continue
+        state, entries = _scan_search_dir(d)
+        combined.append((key, state, entries))
+    state_key = tuple((k, s) for k, s, _ in combined)
+    if _discovery_snapshot is not None and _discovery_snapshot[0] == state_key:
+        return _discovery_snapshot[1]
+    found = {}       # платформа -> [(priority, canonical, path)]
+    domain_map = {}  # домен -> {пути}
+    for idx, (key, state, entries) in enumerate(combined):
+        for path, platform, domains, canonical in entries:
+            if platform:
+                found.setdefault(platform, []).append((idx, canonical, path))
+            for d in domains:
+                domain_map.setdefault(d, set()).add(path)
+    result = {}
+    for platform, items in found.items():
+        items.sort(key=_cookie_fresh_sort_key)
+        result[platform] = [str(p) for _, _, p in items]
+    _discovery_snapshot = (state_key, (result, domain_map))
+    return _discovery_snapshot[1]
+
+
+def discover_cookie_candidates():
+    """
+    Все куки-файлы каждой платформы, найденные универсальным поиском
+    (те же папки и правила, что раньше), отсортированные по свежести
+    содержимого - самая поздняя экспирация Netscape вперёд (репорт
+    2026-12-27: файлов может быть несколько, начинать стоит с самого
+    свежего). Возвращает {платформа: [пути]}.
+    """
+    return {k: list(v) for k, v in _discovery_data()[0].items()}
 
 
 # --- Свежесть куки-файла по содержимому, без обращения к сайту (репорт
@@ -302,39 +437,7 @@ def _cookie_fresh_sort_key(entry):
     return (-cookie_file_freshness(path)[3], -mtime, priority, canonical)
 
 
-def discover_cookie_candidates():
-    """
-    Все куки-файлы каждой платформы, найденные универсальным поиском
-    (те же папки и правила, что раньше), отсортированные по свежести
-    содержимого - самая поздняя экспирация Netscape вперёд (репорт
-    2026-12-27: файлов может быть несколько, начинать стоит с самого
-    свежего). Возвращает {платформа: [пути]}.
-    """
-    if _candidates_cache:
-        return {k: list(v) for k, v in _candidates_cache.items()}
-    found = {}  # платформа -> [(priority, is_canonical, path)]
-    for priority, directory in enumerate(_cookie_search_dirs()):
-        try:
-            entries = list(directory.glob('*.txt'))
-        except OSError:
-            continue
-        for path in entries:
-            if 'cookie' not in path.stem.lower():
-                continue
-            platform = _detect_platform_by_content(path) or _detect_platform_by_name(path)
-            if not platform:
-                continue
-            canonical = 0 if path.stem.lower().startswith('cookies_') else 1
-            found.setdefault(platform, []).append((priority, canonical, path))
-    result = {}
-    for platform, items in found.items():
-        items.sort(key=_cookie_fresh_sort_key)
-        result[platform] = [str(p) for _, _, p in items]
-    _candidates_cache.update({k: list(v) for k, v in result.items()})
-    return dict(result)
-
-
-def _cookie_candidates(platform, cookie_file):
+def _cookie_candidates(platform, cookie_file, url=None):
     """
     Кандидаты-файлы кук платформы в порядке проверки (репорт 2026-12-29):
       1) свежие экспорты - файлы, изменённые ПОСЛЕ последнего использования
@@ -344,7 +447,11 @@ def _cookie_candidates(platform, cookie_file):
       2) последний рабочий (гарантированно работал в прошлый сеанс);
       3) канонический (как передан вызывающим);
       4) найденные поиском - свежие по экспирациям вперёд, как раньше
-         (репорт 2026-12-27).
+         (репорт 2026-12-27);
+      5) по домену ссылки (1.11.6, репорт 2027-01-01) - файлы, чьи домены
+         (из строк куков или из имени вида «vimeo.com_cookies.txt»)
+         покрывают хост ссылки. Так находятся куки для сайтов вне списка
+         платформ, вплоть до generic; свежие по дате изменения - вперёд.
     Дубликаты исключаются.
     """
     last_path, used_at = _last_cookie_state(platform)
@@ -371,7 +478,36 @@ def _cookie_candidates(platform, cookie_file):
 
     pool_add(last_path)
     pool_add(cookie_file)
-    discovered = discover_cookie_candidates().get(platform, [])
+    discovered = list(discover_cookie_candidates().get(platform, []))
+    _, domain_map = _discovery_data()
+
+    # По домену ссылки: подходящие файлы, ещё не вошедшие в список выше
+    host = ''
+    if url:
+        try:
+            host = (urlparse(url).hostname or '').lower()
+        except ValueError:
+            host = ''
+    if host:
+        known = set(discovered)
+        extra = []
+        for d, paths in domain_map.items():
+            if not _domain_matches(host, d):
+                continue
+            for p in paths:
+                if str(p) not in known:
+                    known.add(str(p))
+                    extra.append(p)
+        if extra:
+            def _mtime_key(p):
+                try:
+                    return -p.stat().st_mtime
+                except OSError:
+                    return 0
+            extra.sort(key=_mtime_key)
+            discovered += [str(p) for p in extra]
+            log_debug(f"Куки {platform}: по домену ссылки {host} найдены "
+                      f"дополнительно: {[str(p) for p in extra]}")
     for p in discovered:
         pool_add(p)
 
@@ -388,12 +524,18 @@ def _cookie_candidates(platform, cookie_file):
     fresh.sort(key=lambda p: -pool[p])
     for p in fresh:
         push(p)
-    # 2) последний рабочий, 3) канонический
+    # 2) последний рабочий, 3) канонический (только если файл реально
+    #    существует: путь-призрак лишь зря гонял валидацию, а для сайтов
+    #    вне списка платформ делал кандидатов «непустыми» и мешал тихому
+    #    продолжению без кук)
     push(last_path)
-    try:
-        push(str(Path(cookie_file).resolve()) if cookie_file else None)
-    except OSError:
-        pass
+    if cookie_file:
+        try:
+            cp = str(Path(cookie_file).resolve())
+        except OSError:
+            cp = None
+        if cp and Path(cp).is_file():
+            push(cp)
     # 4) остальные - прежний порядок поиска (свежесть экспираций)
     for p in discovered:
         try:
@@ -414,6 +556,27 @@ def default_cookie_path(platform: str) -> str:
     if IS_PIP and COOKIES_DIR:
         return str(Path(COOKIES_DIR) / f"cookies_{PLATFORM_FILE_KEYS.get(platform, platform)}.txt")
     return f"cookies_{PLATFORM_FILE_KEYS.get(platform, platform)}.txt"
+
+
+def get_platform_cookies(platform, url=None, canonical=None, force_browser=False):
+    """Куки для ЛЮБОЙ платформы - известной (youtube/vimeo/...) или нет,
+    вплоть до generic (репорт 2027-01-01, сеанс 22:46: поиск файлов работал
+    только для известных платформ, куки остальных сайтов не находились).
+
+    Для известных платформ canonical - прежний канонический файл из карты
+    вызывающего (CWD/cookies_yt.txt и т.п.), для остальных -
+    default_cookie_path(platform). Сайт вне списка, для которого файлов
+    не нашлось (включая поиск по домену ссылки), - молча без кук: браузер
+    не дёргаем и подсказками не шумим (большинству сайтов авторизация
+    не нужна). В остальном - полный цикл get_cookies_for_platform: перебор
+    кандидатов с валидацией, браузер, подсказка при отказе."""
+    cookie_file = canonical or default_cookie_path(platform)
+    if platform not in PLATFORM_FILE_KEYS and not force_browser:
+        if not _cookie_candidates(platform, cookie_file, url):
+            log_debug(f"Куки {platform}: файлов не найдено (включая поиск "
+                      f"по домену ссылки) — продолжаем без кук")
+            return None
+    return get_cookies_for_platform(platform, cookie_file, url, force_browser)
 
 
 def _is_appbound_error(msg: str) -> bool:
@@ -468,24 +631,47 @@ def _is_auth_reason(reason: str) -> bool:
         "bot", "sign in", "login", "log in", "unauthorized",
         "403", "private", "members",
         "age-restricted", "age restricted", "confirm your age",
+        # 1.11.6: Vimeo «The web client only works when logged-in» не
+        # содержал ни одного из прежних токенов — «авторизация обязательна"
+        # оставалась False и вместо чистой остановки с подсказкой
+        # гонялись пустые повторы (журнал 2027-01-01 22:46)
+        "logged-in", "logged in", "account credentials",
     ))
 
 
-def _manual_export_hint(platform: str) -> str:
+def _manual_export_hint(platform: str, url: str = None) -> str:
     """Единый текст подсказки о ручном экспорте кук (папка зависит от режима:
-    legacy - рядом со скриптом, pip - папка настроек rex.vdl)."""
+    legacy - рядом со скриптом, pip - папка настроек rex.vdl).
+    1.11.6: показываем и имя домена сайта - расширение «Get cookies.txt
+    LOCALLY» сохраняет файлы как «<домен>_cookies.txt» (репорт 2027-01-01:
+    пользователь сохранял куки именно с таким именем), и напоминаем, что
+    файл, сохранённый в Загрузки/Документы, находится поиском сразу."""
     target = Path(default_cookie_path(platform))
     if not target.is_absolute():
         # legacy: каноническое имя относительно папки скрипта
         target = Path(__file__).resolve().parent.parent / target
+    # Домен сайта - для примера имени и человеческого названия площадки
+    domain = None
+    for plat, doms in _PLATFORM_DOMAINS:
+        if plat == platform:
+            domain = doms[0]
+            break
+    if not domain and url:
+        try:
+            domain = urlparse(url).hostname
+        except ValueError:
+            domain = None
+    site = domain or platform.capitalize()
+    sample = f"{domain}_cookies.txt" if domain else "<домен>_cookies.txt"
     return (
         f"Как получить куки вручную:\n"
         f"  1) Установите расширение «Get cookies.txt LOCALLY» (Chrome/Edge/Firefox);\n"
-        f"  2) Залогиньтесь на {platform.capitalize()} в этом браузере и экспортируйте куки\n"
-        f"     в формате Netscape (файл .txt);\n"
+        f"  2) Залогиньтесь на {site} в этом браузере и экспортируйте куки\n"
+        f"     в формате Netscape (файл .txt; имя вида {sample});\n"
         f"  3) Сохраните файл как:\n"
         f"     {target}\n"
-        f"     (или в Загрузки/Документы - файл найдётся универсальным поиском)\n"
+        f"     (или в Загрузки/Документы с любым из этих имён — файл найдётся\n"
+        f"      универсальным поиском сразу, без перезапуска скрипта)\n"
         f"     и запустите скачивание снова - файл будет проверен и использован."
     )
 
@@ -515,8 +701,20 @@ def cookie_file_is_valid(platform: str, cookie_path: str, test_url: str = None,
     except OSError:
         pass
     if not test_url:
-        # Если не указана тестовая ссылка — используем главную страницу платформы
-        test_url = "https://www.youtube.com" if platform == "youtube" else "https://www.facebook.com"
+        # Если тестовая ссылка не задана — главная страница платформы;
+        # до 1.11.6 для всех не-YouTube платформ по ошибке проверяли
+        # facebook.com. Для сайтов вне списка — дефолт из домена файла не
+        # вывести, остаётся нейтральная проверка (реальные вызывающие
+        # всегда передают ссылку видео)
+        homepage = {
+            'youtube': 'https://www.youtube.com',
+            'vk': 'https://vk.com',
+            'facebook': 'https://www.facebook.com',
+            'vimeo': 'https://vimeo.com',
+            'rutube': 'https://rutube.ru',
+            'telegram': 'https://t.me',
+        }
+        test_url = homepage.get(platform) or 'https://www.youtube.com'
     try:
         opts = {
             "quiet": True,
@@ -646,7 +844,7 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
     # Цель СОХРАНЕНИЯ кук из браузера - канонический файл (в pip - папка
     # настроек rex.vdl, в legacy - рядом со скриптом): пользовательские
     # экспорты в Загрузках не перезаписываем.
-    candidates = _cookie_candidates(platform, cookie_file)
+    candidates = _cookie_candidates(platform, cookie_file, url)
     save_target = Path(default_cookie_path(platform))
     if not save_target.is_absolute():
         save_target = Path(__file__).resolve().parent.parent / save_target
@@ -723,8 +921,19 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
     print(Fore.YELLOW + "Примечание: Для автоматического получения куков из браузера (Chrome/Firefox), "
           "убедитесь, что он закрыт или неактивен." + Style.RESET_ALL)
 
-    # Получаем список доменов для текущей платформы
-    domains = platform_domains.get(platform, [])
+    # Получаем список доменов для текущей платформы; для сайта вне списка
+    # (1.11.6) - домен самой ссылки (куки из браузера нужны тем же сайтам,
+    # что и файлы)
+    domains = list(platform_domains.get(platform) or [])
+    if not domains and url:
+        try:
+            host = (urlparse(url).hostname or '').lower()
+        except ValueError:
+            host = ''
+        if host.startswith('www.'):
+            host = host[4:]
+        if host:
+            domains.append(host)
     extracted_cj = None
 
     # Перебираем браузеры для попытки извлечения куков
@@ -794,7 +1003,7 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
         # авторизационной причине и/или свежие куки браузера отклонены тем же
         # образом): продолжать бессмысленно, каждое видео упадёт на бот-чеке.
         # Останавливаемся с подсказкой — исключение прерывает пакетную обработку.
-        hint = _manual_export_hint(platform)
+        hint = _manual_export_hint(platform, url)
         log_debug(f"Рабочие куки не получены, авторизация обязательна. Остановка.\n{hint}")
         raise CookieAuthFatalError(
             f"Видео требует авторизации, а рабочие куки автоматически получить не удалось.\n{hint}")
@@ -802,7 +1011,7 @@ def get_cookies_for_platform(platform: str, cookie_file: str, url: str = None, f
         print(Fore.YELLOW + skipped_hint + Style.RESET_ALL)
     print("\n" + Fore.YELLOW +
           f"Не удалось автоматически получить куки для {platform.capitalize()}.\n"
-          + _manual_export_hint(platform)
+          + _manual_export_hint(platform, url)
           + Style.RESET_ALL + "\n")
     log_debug(f"Автоматическое получение куков для {platform.capitalize()} не удалось.")
     return None

@@ -16,7 +16,7 @@ from pathlib import Path
 from . import config as cfg
 from . import journal, resume, state
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_TG, COOKIES_VI, COOKIES_VK, COOKIES_YT, DEBUG, MAX_RETRIES, PAGE_SIZE, PAGE_TIMEOUT
-from .cookies import CookieAuthFatalError, get_cookies_for_platform
+from .cookies import CookieAuthFatalError, get_platform_cookies
 from .deps import DownloadError, Fore, Style, js_runtime_description, notify_pip_updates, yt_dlp
 from .downloader import download_video, fallback_download
 from .ffmpeg_utils import detect_ffmpeg_path
@@ -776,7 +776,12 @@ def _session_loop(args, auto_mode, raw_url):
         log_debug(f"Определена платформа: {platform}, очищенный URL: {url}")
 
         # --- Единоразовая проверка куки и ссылки с повторными попытками ---
-        cookie_map = {
+        # 1.11.6 (репорт 2027-01-01, сеанс 22:46): куки ищутся для ЛЮБОЙ
+        # платформы, вплоть до generic - универсальным поиском по домену
+        # ссылки (см. cookies.get_platform_cookies). Карта ниже осталась
+        # только для канонических имён файлов известных платформ; сайтам
+        # вне списка она не нужна (их файлы находятся по домену ссылки).
+        canonical_cookie_map = {
             "youtube":  COOKIES_YT,
             "facebook": COOKIES_FB,
             "vimeo":    COOKIES_VI,
@@ -788,10 +793,8 @@ def _session_loop(args, auto_mode, raw_url):
         info = None
         for attempt in range(1, MAX_RETRIES + 1):
             try:
-                if platform in cookie_map:
-                    cookie_file_to_use = get_cookies_for_platform(platform, cookie_map[platform], url)
-                else:
-                    cookie_file_to_use = None
+                cookie_file_to_use = get_platform_cookies(
+                    platform, url, canonical=canonical_cookie_map.get(platform))
 
                 info = get_video_info(url, platform, cookie_file_to_use)
                 # Куки для скачивания: если извлечение реально использовало
@@ -801,6 +804,14 @@ def _session_loop(args, auto_mode, raw_url):
                 # журнал 2026-12-21 20:12: инфо без кук прошло, скачивание - нет)
                 cookie_file_to_use = info.get('__cookiefile__') or cookie_file_to_use
                 break  # если успешно, выходим из цикла
+            except CookieAuthFatalError as e:
+                # Куки обязательны и не получились (в т.ч. для сайтов вне
+                # списка платформ, 1.11.6): подсказка жёлтым, сеанс живёт -
+                # как у команды r, без пугающего «Ошибка загрузки видео»
+                print("\n" + Fore.YELLOW + str(e) + Style.RESET_ALL + "\n")
+                log_debug(f"CookieAuthFatalError при вводе ссылки:\n{e}")
+                raw_url = None
+                break
             except DownloadError as e:
                 err_text = str(e).lower()
                 if "not a valid url" in err_text or "is not a valid url" in err_text:

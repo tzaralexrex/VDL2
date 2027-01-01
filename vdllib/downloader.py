@@ -11,8 +11,8 @@ from glob import escape as _glob_escape, glob
 from pathlib import Path
 
 from . import journal, state
-from .config import COOKIES_FB, COOKIES_RT, COOKIES_VI, COOKIES_VK, COOKIES_YT, MAX_RETRIES, NET_WAIT_LIMIT, SUBTITLE_SLEEP
-from .cookies import get_cookies_for_platform, is_network_error
+from .config import COOKIES_YT, MAX_RETRIES, NET_WAIT_LIMIT, SUBTITLE_SLEEP
+from .cookies import get_platform_cookies, is_network_error
 from .deps import DownloadError, Fore, Style, add_js_runtime, psutil, requests, yt_dlp
 from .ffmpeg_utils import detect_ffmpeg_path, ffmpeg_exec
 from .formats import build_fallback_chain, find_by_format_id
@@ -58,6 +58,22 @@ def _fmt_secs(n) -> str:
     if n >= 60:
         return f"{n // 60} мин {n % 60} с" if n % 60 else f"{n // 60} мин"
     return f"{n} с"
+
+
+def is_retriable_download_error(err_text: str) -> bool:
+    """Классификация повторяемых ошибок yt-dlp при скачивании (вынесена
+    из цикла повторов для тестов). 1.11.6 (репорт 2027-01-01): добавлен
+    класс фрагментных сбоев — с выключенным skip_unavailable_fragments
+    обрыв/истечение ссылок фрагментов поднимает «fragment N not found,
+    unable to continue» (в т.ч. после 10 внутренних повторов yt-dlp при
+    долгом обрыве сети). Такая ошибка обязана быть повторяемой: новый запуск
+    переизвлекает манифест и продолжает С ТОГО ЖЕ фрагмента — состояние
+    (.ytdl) хранит его номер, склейка остаётся честной, пропусков не
+    появляется."""
+    return any(key in err_text for key in (
+        "Got error:", "read,", "Read timed out", "retry", "HTTP Error 5",
+        "fragment",
+    )) or is_network_error(err_text)   # 1.11.4: обрыв/10054/TransportError
 
 
 def _parts_total(output_path, output_name) -> int:
@@ -531,9 +547,38 @@ def _download_subtitles_manually(info, subtitle_options, output_path, output_nam
     return written
 
 
+def _subtitle_file_ready(f: Path) -> bool:
+    """Готов ли файл субтитров (репорт 2027-01-01, сеанс 22:49: валидный VTT
+    короткого ролика на 910 байт «не считался скачанным» из-за порога 1 КБ,
+    и после УСПЕШНОЙ загрузки показывался ложный отказ с упоминанием чужого
+    лимита 429). Готов = непустой файл, который либо заметно больше 1 КБ
+    (как раньше), либо похож на субтитры по содержимому: тайминги «-->»,
+    заголовок WEBVTT, XML субтитров или json3. Пустые/битые (0 байт, HTML
+    страницы ошибки) готовыми не считаются."""
+    try:
+        size = f.stat().st_size
+    except OSError:
+        return False
+    if size <= 0:
+        return False
+    if size > 1024:
+        return True
+    try:
+        head = f.read_bytes()[:4096]
+    except OSError:
+        return False
+    h = head.lstrip(b'\xef\xbb\xbf \t\r\n')
+    return (b'-->' in h                      # srt/vtt: тайминги реплик
+            or h[:6].upper() == b'WEBVTT'    # заголовок WebVTT
+            or b'<transcript' in h          # srv1/srv2
+            or b'<timedtext' in h           # srv3/ttml
+            or b'<tt' in h                  # ttml/dfxp
+            or b'"events"' in h)            # json3
+
+
 def _missing_subtitle_langs(subtitle_options, output_path, output_name):
-    """Языки, чей файл субтитров ещё не лежит рядом с видео (готовым считаем
-    файл больше 1 КБ - та же пороговая проверка, что была перед запуском).
+    """Языки, чей файл субтитров ещё не лежит рядом с видео (готовность —
+    по размеру и содержимому, см. _subtitle_file_ready).
     Для автоматических языков годится и переименованный вариант
     <имя>.<lang>.auto.<fmt> (1.11.3): прежний запуск мог скачать и
     переименовать субтитры до сбоя — докачка не должна качать их заново."""
@@ -544,7 +589,7 @@ def _missing_subtitle_langs(subtitle_options, output_path, output_name):
         cands = [Path(output_path) / f"{output_name}.{lang}.{sub_format}"]
         if lang in auto_langs:
             cands.append(Path(output_path) / f"{output_name}.{lang}.auto.{sub_format}")
-        if not any(f.exists() and f.stat().st_size > 1024 for f in cands):
+        if not any(_subtitle_file_ready(f) for f in cands):
             missing.append(lang)
     return missing
 
@@ -636,7 +681,10 @@ def _download_subtitles_pass(url, cookie_file_path, info,
                 if attempt >= attempts_limit:
                     break       # попытки исчерпаны - зря не ждём
                 pause = min(60 * 2 ** (attempt - 1), 600)
-                print(Fore.YELLOW + f"YouTube ограничивает запросы субтитров (429). "
+                # 1.11.6: без «YouTube» - субтитры качают и Vimeo, и другие
+                # сайты (репорт 2027-01-01: подсказка про лимит YouTube
+                # показывалась для Vimeo)
+                print(Fore.YELLOW + f"Сервис ограничивает запросы субтитров (HTTP 429). "
                       f"Пауза {pause} с перед повтором ({attempt}/{attempts_limit})..." + Style.RESET_ALL)
                 log_debug(f"Субтитры: HTTP 429, пауза {pause} с перед повтором "
                           f"({attempt}/{attempts_limit}), остались: {remaining}")
@@ -811,11 +859,14 @@ def download_video(
                     url, cookie_file_path, info, subtitle_options,
                     output_path, output_name, full_tmpl)
                 if missing:
-                    print(Fore.YELLOW + f"Субтитры ({', '.join(missing)}) скачать не удалось: "
-                          f"YouTube ограничивает запросы (HTTP 429). Видео скачано без них; "
-                          f"повторный запуск этого видео дозагрузит только отсутствующие субтитры."
-                          + Style.RESET_ALL)
-                    log_debug(f"Субтитры не скачаны (лимит запросов): {missing}")
+                    # 1.11.6: без ложного «YouTube ограничивает запросы
+                    # (HTTP 429)» - здесь оказываются и другие причины
+                    # (например, субтитры недоступны на сайте), а сообщение
+                    # показывалось и для не-YouTube платформ
+                    print(Fore.YELLOW + f"Субтитры ({', '.join(missing)}) скачать не удалось. "
+                          f"Видео скачано без них; повторный запуск этого видео дозагрузит "
+                          f"только отсутствующие субтитры." + Style.RESET_ALL)
+                    log_debug(f"Субтитры не скачаны: {missing}")
 
             if comment_url:
                 set_comment_tag(candidate, comment_url)
@@ -823,12 +874,12 @@ def download_video(
 
         except DownloadError as e:
             err_text = str(e)
-            retriable = any(key in err_text for key in (
-                "Got error:", "read,", "Read timed out", "retry", "HTTP Error 5",
-            )) or is_network_error(err_text)   # 1.11.4: обрыв/10054/TransportError
+            retriable = is_retriable_download_error(err_text)
             # при извлечении тоже повторяем — обрыв сети не должен ронять
             # закачку фатально (репорт 2027-01-01: «Unable to download API
-            # page» сразу завершал докачку)
+            # page» сразу завершал докачку); фрагментные сбои - тоже
+            # (is_retriable_download_error, 1.11.6): повтор продолжает
+            # закачку с того же фрагмента, без пропусков
 
             log_debug(f"DownloadError: {err_text} (retriable={retriable})")
 
@@ -1048,21 +1099,16 @@ def download_video(
                 # Сетевой сбой (обрыв/таймаут): куки ни при чём, перекачивать их
                 # бессмысленно (репорт 2026-12-27: обрыв 10054 уходил в проверку
                 # кук, падал о тот же мёртвый канал и поднимал «фатальную
-                # авторизацию») - просто повторяем попытку. Только для
-                # поддерживаемых платформ и не-сетевых ошибок обновляем куки.
-                cookie_map = {
-                    "youtube": COOKIES_YT,
-                    "facebook": COOKIES_FB,
-                    "vimeo": COOKIES_VI,
-                    "rutube": COOKIES_RT,
-                    "vk": COOKIES_VK,
-                }
-                if platform in cookie_map:
-                    new_cookie_file = get_cookies_for_platform(platform, cookie_map[platform], url)
-                    if new_cookie_file:
-                        cookie_file_path = new_cookie_file
-                        ydl_opts['cookiefile'] = cookie_file_path
-                        log_debug(f"Перед повтором обновили cookiefile: {cookie_file_path}")
+                # авторизацию») - просто повторяем попытку.
+                # 1.11.6: куки обновляем для ЛЮБОЙ платформы (вплоть до
+                # generic): нужен-то один и тот же универсальный поиск,
+                # а карты платформ в каждом месте вызова рассинхронизировались
+                # (в этой карте, например, не было telegram)
+                new_cookie_file = get_platform_cookies(platform, url)
+                if new_cookie_file:
+                    cookie_file_path = new_cookie_file
+                    ydl_opts['cookiefile'] = cookie_file_path
+                    log_debug(f"Перед повтором обновили cookiefile: {cookie_file_path}")
             time.sleep(pause if is_403 else 5)
             continue
 

@@ -12,13 +12,15 @@ from pathlib import Path
 
 from . import journal, state
 from .config import COOKIES_FB, COOKIES_RT, COOKIES_TG, COOKIES_VI, COOKIES_VK, COOKIES_YT
-from .cookies import CookieAuthFatalError, get_cookies_for_platform
+from .cookies import CookieAuthFatalError, get_platform_cookies
 from .deps import DownloadError, Fore, Style
 from .downloader import download_video
 from .logger import log_debug
 from .muxing import check_mkv_integrity, mux_mkv_with_subs_and_chapters, save_chapters_to_file
 
-# Та же карта «платформа -> канонический куки-файл», что в main.py
+# Та же карта «платформа -> канонический куки-файл», что в main.py (1.11.6:
+# только канонические имена - сам поиск кук универсален и для остальных
+# платформ, см. cookies.get_platform_cookies)
 COOKIE_MAP = {
     "youtube":  COOKIES_YT,
     "facebook": COOKIES_FB,
@@ -156,13 +158,14 @@ def run_resume(rec, auto_mode=False) -> bool:
     log_debug(f"Докачка: возобновление «{output_name}» (запись {rec.get('id')}, "
               f"начата {rec.get('started')})")
 
-    # Куки — как при обычном сеансе: проверенный файл для платформы
+    # Куки — как при обычном сеансе: проверенный файл для платформы.
+    # 1.11.6: любой платформы, вплоть до generic (поиск по домену ссылки)
     cookie_file = None
-    if platform in COOKIE_MAP:
-        try:
-            cookie_file = get_cookies_for_platform(platform, COOKIE_MAP[platform], url)
-        except CookieAuthFatalError:
-            raise
+    try:
+        cookie_file = get_platform_cookies(platform, url,
+                                            canonical=COOKIE_MAP.get(platform))
+    except CookieAuthFatalError:
+        raise
 
     # Файл глав мог не дожить до сбоя — воссоздаём из записи
     chapter_filename = None
