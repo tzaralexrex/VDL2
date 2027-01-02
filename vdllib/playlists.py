@@ -18,7 +18,7 @@ from .fs_utils import get_unique_filename, parse_selection
 from .logger import log_debug
 from .output import ask_output_format
 from .subtitles import ask_and_select_subtitles, rename_auto_subtitle_files
-from .ui import wait_keys
+from .ui import ask, wait_keys
 from .video_info import is_video_unavailable_error, safe_get_video_info
 
 def print_playlist_paginated(entries, page_size=PAGE_SIZE, timeout=PAGE_TIMEOUT, playlist_title=None, auto_mode=False):
@@ -79,7 +79,7 @@ def print_playlist_paginated(entries, page_size=PAGE_SIZE, timeout=PAGE_TIMEOUT,
     if auto_mode:
         answer = "1"
     else:
-        answer = input(
+        answer = ask(
             Fore.CYAN + f"\nСохранить список видео в файл '{default_filename}'? (Enter — сохранить, 0 или - — не сохранять): " + Style.RESET_ALL
         ).strip()
     if answer in ("0", "-"):
@@ -179,7 +179,7 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
         folder = Path(output_path) / re.sub(r'[<>:"/\\|?*!]', '', pl_title)
         add_index_prefix = True
         if pl["videos"]:
-            answer = input(
+            answer = ask(
                 Fore.CYAN + f"\nДобавлять номер видео в начале имени файла для плейлиста '{pl_title}'? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL
             ).strip()
             if answer == "0":
@@ -197,7 +197,7 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
                 except Exception as e:
                     print(Fore.RED + f"Не удалось переместить файл списка: {e}" + Style.RESET_ALL)
             print(Fore.CYAN + "\nВведите номера видео для скачивания (через запятую, пробелы, диапазоны через тире).\nEnter или 0 — скачать все:" + Style.RESET_ALL)
-            sel = input(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL)
+            sel = ask(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL)
             selected_indexes = parse_selection(sel, len(pl["videos"]))
             selected_indexes = sorted(selected_indexes)
             if not selected_indexes:
@@ -209,7 +209,7 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
                 cmdline_auto_mode = auto_mode
                 local_auto_mode = cmdline_auto_mode
                 if not cmdline_auto_mode:
-                    user_auto = input(Fore.CYAN + "\nВыбрать параметры вручную для каждого видео? (1 — вручную, 0 — автоматически, Enter = 0): " + Style.RESET_ALL).strip()
+                    user_auto = ask(Fore.CYAN + "\nВыбрать параметры вручную для каждого видео? (1 — вручную, 0 — автоматически, Enter = 0): " + Style.RESET_ALL).strip()
                     local_auto_mode = False if user_auto == '1' else True
 
                 if local_auto_mode:
@@ -253,7 +253,7 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
                             if entry_id in selected_video_ids:
                                 prev_pl = selected_video_ids[entry_id]
                                 print(Fore.YELLOW + f"\nВидео '{entry.get('title', entry_id)}' уже выбрано для скачивания в плейлисте '{prev_pl}'.")
-                                ans = input(Fore.CYAN + "Скачать ещё раз? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
+                                ans = ask(Fore.CYAN + "Скачать ещё раз? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
                                 if ans != "1":
                                     print(Fore.YELLOW + "Пропуск этого видео." + Style.RESET_ALL)
                                     continue
@@ -284,7 +284,7 @@ def collect_user_choices_for_playlists(playlists, output_path, auto_mode, platfo
                         if entry_id in selected_video_ids:
                             prev_pl = selected_video_ids[entry_id]
                             print(Fore.YELLOW + f"\nВидео '{entry.get('title', entry_id)}' уже выбрано для скачивания в плейлисте '{prev_pl}'.")
-                            ans = input(Fore.CYAN + "Скачать ещё раз? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
+                            ans = ask(Fore.CYAN + "Скачать ещё раз? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
                             if ans != "1":
                                 print(Fore.YELLOW + "Пропуск этого видео." + Style.RESET_ALL)
                                 continue

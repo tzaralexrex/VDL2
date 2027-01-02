@@ -23,7 +23,7 @@ from .ffmpeg_utils import detect_ffmpeg_path
 from .formats import choose_format, find_best_audio, find_best_video, find_by_format_id
 from .fs_utils import get_unique_filename, open_in_file_manager, parse_selection
 from .logger import log_debug, log_file_path
-from .logs import LOG_SUBCOMMANDS, check_log_size_on_start, run_log_command
+from .logs import CLEAR_FORCE_TOKENS, LOG_SUBCOMMANDS, check_log_size_on_start, run_log_command
 from .modes import APP_NAME, RUN_MODE, SETTINGS_FILE, TECH_DIR, app_version
 from .muxing import check_mkv_integrity, mux_mkv_with_subs_and_chapters, save_chapters_to_file
 from .output import ask_output_filename, ask_output_format, select_output_folder
@@ -31,6 +31,7 @@ from .playlists import (collect_playlists, collect_user_choices_for_playlists, d
                         has_nested_playlists, print_playlist_paginated, print_playlists_tree)
 from .settings import interactive_edit
 from .subtitles import ask_and_select_subtitles, rename_auto_subtitle_files
+from .ui import ask
 from .urlutils import (extract_platform_and_url, get_youtube_playlists_url,
                        is_youtube_channel_url, is_youtube_playlists_url)
 from .video_info import get_video_info, is_video_unavailable_error, safe_get_video_info
@@ -284,7 +285,9 @@ def parse_args():
                     args.help_topic = nxt[0].lower()
                 break
     # log/logs без тире (1.5.0): «vdl log delete», «vdl log size set»,
-    # «vdl log view 50» (подкоманда - только из известного списка)
+    # «vdl log view 50» (подкоманда - только из известного списка).
+    # 1.11.8: значение сразу в команде — «vdl log size set 50»,
+    # «vdl log clear yes» — для сред с закрытым вводом и скриптов
     if args.log_cmd is None:
         argv_rest = sys.argv[1:]
         for i, arg in enumerate(argv_rest):
@@ -297,6 +300,12 @@ def parse_args():
                     if (params[0] in ('size', 'name', 'path')
                             and nxt and nxt[0].lower() == 'set'):
                         params.append('set')
+                        val = rest[2:3]
+                        if val and not val[0].startswith('-'):
+                            params.append(val[0])
+                    elif (params[0] == 'clear' and nxt
+                            and nxt[0].lower() in CLEAR_FORCE_TOKENS):
+                        params.append(nxt[0].lower())
                     elif params[0] == 'view' and nxt and nxt[0].isdigit():
                         params.append(nxt[0])
                 args.log_cmd = params
@@ -425,6 +434,38 @@ def main():
         print(f"{APP_NAME} {app_version()} — режим: {mode_text}")
         return
 
+    # --- PS Remoting (репорт 2026-12-29): запуск в удалённом сеансе PowerShell
+    # поверх WinRM (Enter-PSSession). Нативным консольным программам stdin там
+    # не подключается — input() сразу получает EOF, GUI-диалоги не открываются.
+    # Вопрос «перейти в терминальный режим?» не задаётся намеренно: при
+    # сломанном вводе упал бы и сам вопрос (на сервере три запуска подряд
+    # завершались мгновенным «Работа прервана»). Вместо вопроса терминальный
+    # режим включается автоматически + печатается подсказка правильного
+    # запуска. Определение стоит до всех интерактивных вопросов
+    # (check_log_size_on_start и др.), чтобы подсказка была видна раньше них.
+    # 1.11.8: определение поднято ещё выше — ДО самостоятельных команд
+    # (--update/--settings/--log/-r): их подсказки про WinRM и поведение
+    # вопросов (ui.ask — см. ниже) должны учитывать окружение с самого
+    # начала работы, а не после того, как команда уже отработала.
+    state.PS_REMOTING = _detect_ps_remoting()
+    if state.PS_REMOTING:
+        if not state.USER_TERMINAL_MODE:
+            state.USER_TERMINAL_MODE = True
+            log_debug("PS Remoting: терминальный режим включён автоматически "
+                      "(wsmprovhost/winrshost в цепочке родительских процессов)")
+        _report_ps_remoting_notice()
+        log_debug("PS Remoting: удалённый сеанс PowerShell (WinRM) — stdin закрыт, "
+                  "интерактивный ввод недоступен")
+        # Докачка (1.11.3): интерактивное меню здесь невозможно — предлагаем
+        # ключ -r, который работает без stdin
+        unfinished = journal.resumable()
+        if unfinished:
+            u = unfinished[0]
+            print(Fore.YELLOW + f"Найдена незавершённая закачка: «{u.get('title') or u.get('output_name')}» "
+                  f"(папка {u.get('output_path')})." + Style.RESET_ALL)
+            print("Докачать её с прежними параметрами: " + Fore.CYAN + "vdl -r" + Style.RESET_ALL)
+            log_debug("PS Remoting: подсказка о незавершённой закачке (vdl -r)")
+
     # --- Ключ --update/-u: самообновление скрипта (1.9.0). Самостоятельная
     # операция (как --settings): обновляет файлы/пакет и завершается —
     # запущенный процесс продолжает работать старым кодом, нужен перезапуск;
@@ -460,33 +501,6 @@ def main():
     mode_text = 'pip-установка' if RUN_MODE == 'pip' else 'legacy (запуск из исходников)'
     print(Fore.CYAN + f"Режим: {mode_text}, {APP_NAME} {app_version()}" + Style.RESET_ALL)
 
-    # --- PS Remoting (репорт 2026-12-29): запуск в удалённом сеансе PowerShell
-    # поверх WinRM (Enter-PSSession). Нативным консольным программам stdin там
-    # не подключается — input() сразу получает EOF, GUI-диалоги не открываются.
-    # Вопрос «перейти в терминальный режим?» не задаётся намеренно: при
-    # сломанном вводе упал бы и сам вопрос (на сервере три запуска подряд
-    # завершались мгновенным «Работа прервана»). Вместо вопроса терминальный
-    # режим включается автоматически + печатается подсказка правильного
-    # запуска. Определение стоит до всех интерактивных вопросов
-    # (check_log_size_on_start и др.), чтобы подсказка была видна раньше них. ---
-    state.PS_REMOTING = _detect_ps_remoting()
-    if state.PS_REMOTING:
-        if not state.USER_TERMINAL_MODE:
-            state.USER_TERMINAL_MODE = True
-            log_debug("PS Remoting: терминальный режим включён автоматически "
-                      "(wsmprovhost/winrshost в цепочке родительских процессов)")
-        _report_ps_remoting_notice()
-        log_debug("PS Remoting: удалённый сеанс PowerShell (WinRM) — stdin закрыт, "
-                  "интерактивный ввод недоступен")
-        # Докачка (1.11.3): интерактивное меню здесь невозможно — предлагаем
-        # ключ -r, который работает без stdin
-        unfinished = journal.resumable()
-        if unfinished:
-            u = unfinished[0]
-            print(Fore.YELLOW + f"Найдена незавершённая закачка: «{u.get('title') or u.get('output_name')}» "
-                  f"(папка {u.get('output_path')})." + Style.RESET_ALL)
-            print("Докачать её с прежними параметрами: " + Fore.CYAN + "vdl -r" + Style.RESET_ALL)
-            log_debug("PS Remoting: подсказка о незавершённой закачке (vdl -r)")
     # Расширенный вывод (--verbose, 1.4.0): подсказки при работе и больше
     # служебной информации; см. также state.USER_VERBOSE ниже
     verbose = bool(getattr(args, 'verbose', False))
@@ -766,7 +780,7 @@ def _session_loop(args, auto_mode, raw_url):
         # --- Сохранение исходной ссылки в «Комментарий» файла (один вопрос за сеанс,
         # задаётся ПОСЛЕ ввода ссылки) ---
         if not auto_mode and state.USER_SAVE_SOURCE_URL is None:
-            ans = input(Fore.CYAN + "Сохранять исходную ссылку в поле «Комментарий» файла? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+            ans = ask(Fore.CYAN + "Сохранять исходную ссылку в поле «Комментарий» файла? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             state.USER_SAVE_SOURCE_URL = ans != "0"
             log_debug(f"Сохранение исходной ссылки в «Комментарий»: {state.USER_SAVE_SOURCE_URL}")
         elif auto_mode:
@@ -908,7 +922,7 @@ def _session_loop(args, auto_mode, raw_url):
             print(Fore.MAGENTA + "\nПлейлисты канала:" + Style.RESET_ALL)
             for idx, pl_title, count in playlist_infos:
                 print(f"{idx}: {pl_title} ({count} видео)")
-            sel_pl = input(Fore.CYAN + "Введите номера плейлистов для скачивания (через пробел, запятую, диапазоны через тире; Enter — все): " + Style.RESET_ALL).strip()
+            sel_pl = ask(Fore.CYAN + "Введите номера плейлистов для скачивания (через пробел, запятую, диапазоны через тире; Enter — все): " + Style.RESET_ALL).strip()
             if not sel_pl:
                 selected_playlists = playlists_entries
             else:
@@ -917,14 +931,14 @@ def _session_loop(args, auto_mode, raw_url):
             playlists_struct = collect_playlists(selected_playlists, platform, info_playlists.get('__cookiefile__') or cookie_file_to_use)
 
             # После выбора плейлистов спрашиваем про разделы
-            answer = input(Fore.CYAN + "\nХотите также скачать видео из других разделов канала (Видео, Shorts и т.д.), которые не входят в плейлисты? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
+            answer = ask(Fore.CYAN + "\nХотите также скачать видео из других разделов канала (Видео, Shorts и т.д.), которые не входят в плейлисты? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
             want_sections = (answer == "1")
             if want_sections:
                 print(Fore.MAGENTA + "\nРазделы канала:" + Style.RESET_ALL)
                 for idx, title, entry in sections:
                     count = len(entry.get('entries', [])) if entry.get('entries') else 0
                     print(f"{idx}: {title} ({count} видео)")
-                sel = input(Fore.CYAN + "Введите номера разделов для скачивания (через запятую, Enter — все): " + Style.RESET_ALL).strip()
+                sel = ask(Fore.CYAN + "Введите номера разделов для скачивания (через запятую, Enter — все): " + Style.RESET_ALL).strip()
                 if not sel:
                     selected_sections = [entry for _, _, entry in sections]
                 else:
@@ -945,7 +959,7 @@ def _session_loop(args, auto_mode, raw_url):
             for idx, title, entry in sections:
                 count = len(entry.get('entries', [])) if entry.get('entries') else 0
                 print(f"{idx}: {title} ({count} видео)")
-            sel = input(Fore.CYAN + "Введите номера разделов для скачивания (через запятую, Enter — все): " + Style.RESET_ALL).strip()
+            sel = ask(Fore.CYAN + "Введите номера разделов для скачивания (через запятую, Enter — все): " + Style.RESET_ALL).strip()
             if not sel:
                 selected_sections = [entry for _, _, entry in sections]
             else:
@@ -960,7 +974,7 @@ def _session_loop(args, auto_mode, raw_url):
                     "sub_playlists": []
                 })
             # После выбора разделов спрашиваем про плейлисты
-            answer = input(Fore.CYAN + "\nХотите также скачать видео из плейлистов этого канала? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+            answer = ask(Fore.CYAN + "\nХотите также скачать видео из плейлистов этого канала? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             want_playlists = (answer != "0")
             if want_playlists:
                 playlists_url = get_youtube_playlists_url(channel_url)
@@ -982,7 +996,7 @@ def _session_loop(args, auto_mode, raw_url):
                 print(Fore.MAGENTA + "\nПлейлисты канала:" + Style.RESET_ALL)
                 for idx, pl_title, count in playlist_infos:
                     print(f"{idx}: {pl_title} ({count} видео)")
-                sel_pl = input(Fore.CYAN + "Введите номера плейлистов для скачивания (через пробел, запятую, диапазоны через тире; Enter — все): " + Style.RESET_ALL).strip()
+                sel_pl = ask(Fore.CYAN + "Введите номера плейлистов для скачивания (через пробел, запятую, диапазоны через тире; Enter — все): " + Style.RESET_ALL).strip()
                 if not sel_pl:
                     selected_playlists = playlists_entries
                 else:
@@ -1073,13 +1087,13 @@ def _session_loop(args, auto_mode, raw_url):
             return
         # --- Спрашиваем про добавление индекса к имени файла ---
         add_index_prefix = True
-        answer = input(Fore.CYAN + "\nДобавлять номер видео в начале имени файла? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+        answer = ask(Fore.CYAN + "\nДобавлять номер видео в начале имени файла? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
         if answer == "0":
             add_index_prefix = False
         log_debug(f"add_index_prefix = {add_index_prefix}")
 
         print(Fore.CYAN + "\nВведите номера видео для скачивания (через запятую, пробелы, диапазоны через тире).\nEnter или 0 — скачать все:" + Style.RESET_ALL)
-        sel = input(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL)
+        sel = ask(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL)
         selected_indexes = parse_selection(sel, len(entries))
         selected_indexes = sorted(selected_indexes)  # всегда список, чтобы можно было обращаться по индексу
         if not selected_indexes:
@@ -1090,7 +1104,7 @@ def _session_loop(args, auto_mode, raw_url):
 
         cmdline_auto_mode = auto_mode  # сохраняем, что было в аргументах
         if not cmdline_auto_mode:
-            user_auto = input(Fore.CYAN + "\nВыбрать параметры вручную для каждого видео? (1 — вручную, 0 — автоматически, Enter = 0): " + Style.RESET_ALL).strip()
+            user_auto = ask(Fore.CYAN + "\nВыбрать параметры вручную для каждого видео? (1 — вручную, 0 — автоматически, Enter = 0): " + Style.RESET_ALL).strip()
             auto_mode = False if user_auto == '1' else True
         # если был --auto, auto_mode уже True и не спрашиваем пользователя
 
@@ -1123,7 +1137,7 @@ def _session_loop(args, auto_mode, raw_url):
                 print(Fore.CYAN + "\nВыберите желаемое качество DASH/HLS:" + Style.RESET_ALL)
                 for key, (_, label) in quality_map.items():
                     print(f"{key}: {label}")
-                choice = input(Fore.CYAN + "Номер (Enter = 0): " + Style.RESET_ALL).strip() or "0"
+                choice = ask(Fore.CYAN + "Номер (Enter = 0): " + Style.RESET_ALL).strip() or "0"
                 selected = quality_map.get(choice, quality_map["0"])
                 video_id = selected[0]
                 log_debug(f"Пользователь выбрал профиль DASH: {video_id}")
@@ -1136,7 +1150,7 @@ def _session_loop(args, auto_mode, raw_url):
             state.USER_KEEP_CHAPTER_FILE = keep_chapter_file
             state.USER_SELECTED_CHAPTER_FILENAME = chapter_filename
             if has_chapters:
-                ask_chaps = input(Fore.CYAN + "Видео содержит главы. Сохранить главы в файл? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+                ask_chaps = ask(Fore.CYAN + "Видео содержит главы. Сохранить главы в файл? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
                 save_chapter_file = ask_chaps != "0"
                 log_debug(f"Пользователь выбрал сохранить главы: {save_chapter_file}")
             output_path = select_output_folder(auto_mode=False)
@@ -1170,7 +1184,7 @@ def _session_loop(args, auto_mode, raw_url):
                         "\n  «-» (минус) — не интегрировать ничего." + Style.RESET_ALL)
                 for sidx, lang in enumerate(available_langs, 1):
                     print(f"{sidx}: {lang}")
-                sel = input(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL).strip()
+                sel = ask(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL).strip()
                 if sel in ("", "0", "all"):
                     integrate_subs = True
                     subs_to_integrate_langs = available_langs.copy()
@@ -1187,16 +1201,16 @@ def _session_loop(args, auto_mode, raw_url):
                     integrate_subs = bool(subs_to_integrate_langs)
                 log_debug(f"Выбраны языки для интеграции: {subs_to_integrate_langs}")
                 if integrate_subs:
-                    keep_input = input(Fore.CYAN + "Сохранять субтитры отдельными файлами? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+                    keep_input = ask(Fore.CYAN + "Сохранять субтитры отдельными файлами? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
                     keep_sub_files = (keep_input != "0")
                     log_debug(f"keep_sub_files = {keep_sub_files}")
             log_debug(f"Интеграция субтитров: {integrate_subs}, языки: {subs_to_integrate_langs}, keep files: {keep_sub_files}")
             if output_format.lower() == 'mkv' and has_chapters:
-                chaps = input(Fore.CYAN + "Интегрировать главы в MKV? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+                chaps = ask(Fore.CYAN + "Интегрировать главы в MKV? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
                 integrate_chapters = chaps != "0"
                 log_debug(f"Интеграция глав: {integrate_chapters}")
                 if integrate_chapters:
-                    keep = input(Fore.CYAN + "Сохранять файл с главами отдельно? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
+                    keep = ask(Fore.CYAN + "Сохранять файл с главами отдельно? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
                     keep_chapter_file = keep == "1"
                     log_debug(f"Сохраняем ли файл глав отдельно: {keep_chapter_file}")
             default_title = entry_info.get('title', f'video_{first_idx}')
@@ -1377,7 +1391,7 @@ def _session_loop(args, auto_mode, raw_url):
                         print(Fore.CYAN + "\nВыберите желаемое качество DASH/HLS:" + Style.RESET_ALL)
                         for key, (_, label) in quality_map.items():
                             print(f"{key}: {label}")
-                        choice = input(Fore.CYAN + "Номер (Enter = 0): " + Style.RESET_ALL).strip() or "0"
+                        choice = ask(Fore.CYAN + "Номер (Enter = 0): " + Style.RESET_ALL).strip() or "0"
                         selected = quality_map.get(choice, quality_map["0"])
                         video_id = selected[0]
                         log_debug(f"Пользователь выбрал профиль DASH: {video_id}")
@@ -1390,7 +1404,7 @@ def _session_loop(args, auto_mode, raw_url):
                     state.USER_KEEP_CHAPTER_FILE = keep_chapter_file
                     state.USER_SELECTED_CHAPTER_FILENAME = chapter_filename
                     if has_chapters:
-                        ask_chaps = input(Fore.CYAN + "Видео содержит главы. Сохранить главы в файл? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+                        ask_chaps = ask(Fore.CYAN + "Видео содержит главы. Сохранить главы в файл? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
                         save_chapter_file = ask_chaps != "0"
                         log_debug(f"Пользователь выбрал сохранить главы: {save_chapter_file}")
                     output_path = select_output_folder()
@@ -1424,7 +1438,7 @@ def _session_loop(args, auto_mode, raw_url):
                             "\n  «-» (минус) — не интегрировать ничего." + Style.RESET_ALL)
                         for sidx, lang in enumerate(available_langs, 1):
                             print(f"{sidx}: {lang}")
-                        sel = input(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL).strip()
+                        sel = ask(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL).strip()
                         if sel in ("", "0", "all"):
                             subs_to_integrate_langs = available_langs.copy()
                             integrate_subs = True
@@ -1441,16 +1455,16 @@ def _session_loop(args, auto_mode, raw_url):
                             integrate_subs = bool(subs_to_integrate_langs)
                         log_debug(f"Выбраны языки для интеграции: {subs_to_integrate_langs}")
                         if integrate_subs:
-                            keep_input = input(Fore.CYAN + "Сохранять субтитры отдельными файлами? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+                            keep_input = ask(Fore.CYAN + "Сохранять субтитры отдельными файлами? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
                             keep_sub_files = (keep_input != "0")
                             log_debug(f"keep_sub_files = {keep_sub_files}")
                     log_debug(f"Интеграция субтитров: {integrate_subs}, языки: {subs_to_integrate_langs}, keep files: {keep_sub_files}")
                     if output_format.lower() == 'mkv' and has_chapters:
-                        chaps = input(Fore.CYAN + "Интегрировать главы в MKV? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+                        chaps = ask(Fore.CYAN + "Интегрировать главы в MKV? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
                         integrate_chapters = chaps != "0"
                         log_debug(f"Интеграция глав: {integrate_chapters}")
                         if integrate_chapters:
-                            keep = input(Fore.CYAN + "Сохранять файл с главами отдельно? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
+                            keep = ask(Fore.CYAN + "Сохранять файл с главами отдельно? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
                             keep_chapter_file = keep == "1"
                             log_debug(f"Сохраняем ли файл глав отдельно: {keep_chapter_file}")
                     default_title = entry_info.get('title', f'video_{idx}')
@@ -1552,7 +1566,7 @@ def _session_loop(args, auto_mode, raw_url):
                 print(Fore.CYAN + "\nВыберите желаемое качество DASH/HLS:" + Style.RESET_ALL)
                 for key, (_, label) in quality_map.items():
                     print(f"{key}: {label}")
-                choice = input(Fore.CYAN + "Номер (Enter = 0): " + Style.RESET_ALL).strip() or "0"
+                choice = ask(Fore.CYAN + "Номер (Enter = 0): " + Style.RESET_ALL).strip() or "0"
                 selected = quality_map.get(choice, quality_map["0"])
                 video_id = selected[0]
                 log_debug(f"Пользователь выбрал профиль DASH: {video_id}")
@@ -1565,7 +1579,7 @@ def _session_loop(args, auto_mode, raw_url):
         state.USER_KEEP_CHAPTER_FILE = keep_chapter_file
         state.USER_SELECTED_CHAPTER_FILENAME = chapter_filename
         if has_chapters and not auto_mode:
-            ask_chaps = input(Fore.CYAN + "Видео содержит главы. Сохранить главы в файл? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+            ask_chaps = ask(Fore.CYAN + "Видео содержит главы. Сохранить главы в файл? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             save_chapter_file = ask_chaps != "0"
             log_debug(f"Пользователь выбрал сохранить главы: {save_chapter_file}")
         output_path = select_output_folder(auto_mode=auto_mode)
@@ -1599,7 +1613,7 @@ def _session_loop(args, auto_mode, raw_url):
                     "\n  «-» (минус) — не интегрировать ничего." + Style.RESET_ALL)
             for sidx, lang in enumerate(available_langs, 1):
                 print(f"{sidx}: {lang}")
-            sel = input(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL).strip()
+            sel = ask(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL).strip()
             if sel in ("", "0", "all"):
                 integrate_subs = True
                 subs_to_integrate_langs = available_langs
@@ -1617,7 +1631,7 @@ def _session_loop(args, auto_mode, raw_url):
                 integrate_subs = bool(subs_to_integrate_langs)
         log_debug(f"Интеграция субтитров: {integrate_subs}, языки: {subs_to_integrate_langs}, keep files: {keep_sub_files}")
         if output_format.lower() == 'mkv' and has_chapters and not auto_mode:
-            ask_chaps = input(Fore.CYAN + "Интегрировать главы в MKV? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+            ask_chaps = ask(Fore.CYAN + "Интегрировать главы в MKV? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             integrate_chapters = ask_chaps != "0"
             log_debug(f"Пользователь выбрал интеграцию глав: {integrate_chapters}")
         default_title = info.get('title', 'video')

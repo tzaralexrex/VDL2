@@ -18,6 +18,7 @@ from . import config as cfg
 from .deps import Fore, Style
 from .modes import APP_NAME, RUN_MODE, SETTINGS_FILE
 
+from .ui import ask, stdin_dead
 # Человекочитаемые описания редактируемых настроек
 SETTING_DESCRIPTIONS = {
     'DEBUG': 'Отладочный журнал debug.log (1 - включён, 0 - выключен)',
@@ -181,10 +182,12 @@ def _prompt_value(key, current, verbose=False):
     else:
         print(f"\n{key} - {desc}")
     print(f"  Текущее значение: {current!r} ({type_hint})")
+    # 1.11.8: ask() — при закрытом stdin (WinRM/перенаправление) вопрос
+    # получает Enter-ответ «оставить», а не роняет редактор; Ctrl+C — как
+    # раньше: конец опроса с сохранением уже введённого
     try:
-        raw = input("  Новое значение (Enter - оставить, '-' - удалить из файла настроек): ").strip()
-    except (EOFError, KeyboardInterrupt):
-        # Ctrl-D/Ctrl-C: заканчиваем опрос, сохраняем уже введённое
+        raw = ask("  Новое значение (Enter - оставить, '-' - удалить из файла настроек): ").strip()
+    except KeyboardInterrupt:
         print()
         return None, 'eof'
     if raw == '':
@@ -250,6 +253,13 @@ def interactive_edit(path=SETTINGS_FILE, verbose=False):
         else:
             if key in data and not cfg._value_is_default(key, data[key]):
                 changes[key] = data[key]  # сохраняем ранее заданное
+
+    # 1.11.8: редактор отработал с закрытым stdin (WinRM, перенаправление) —
+    # вопросы получили ответы по умолчанию, изменений нет; объясняем,
+    # как менять настройки без интерактива
+    if stdin_dead():
+        print(Fore.YELLOW + "[!] Ввод недоступен (stdin закрыт) — значения не изменены." + Style.RESET_ALL)
+        print(f"Правьте файл настроек вручную: {path}")
 
     try:
         Path(path).parent.mkdir(parents=True, exist_ok=True)

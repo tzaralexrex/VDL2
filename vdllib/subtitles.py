@@ -10,6 +10,7 @@ from typing import List
 from .config import INTER_CAPTION_GAP_MS, MIN_DISPLAY_MS
 from .deps import Fore, Style
 from .logger import log_debug
+from .ui import ask
 
 # Класс для хранения информации о субтитре (индекс, время начала/конца, текст)
 @dataclass
@@ -81,7 +82,7 @@ def ask_and_select_subtitles(info, auto_mode=False):
             # В авто-режиме не спрашиваем про автоматические субтитры, просто не скачиваем их отдельно
             write_automatic = False
         else:
-            sel = input(Fore.CYAN + "\nВведите номера или коды языков (например, '1,3' или 'en,ru'), '-' — не скачивать субтитры (по умолчанию: 0 — все): " + Style.RESET_ALL).strip()
+            sel = ask(Fore.CYAN + "\nВведите номера или коды языков (например, '1,3' или 'en,ru'), '-' — не скачивать субтитры (по умолчанию: 0 — все): " + Style.RESET_ALL).strip()
             if sel == '-':
                 print(Fore.YELLOW + "Загрузка субтитров отменена пользователем." + Style.RESET_ALL)
                 return None
@@ -106,7 +107,7 @@ def ask_and_select_subtitles(info, auto_mode=False):
 
             for lang in selected_langs:
                 if lang in auto_info:
-                    if input(Fore.CYAN + f"Скачать автоматические субтитры для языка '{lang}'? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip() == '1':
+                    if ask(Fore.CYAN + f"Скачать автоматические субтитры для языка '{lang}'? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip() == '1':
                         download_automatics.add(lang)
 
             write_automatic = bool(download_automatics)
@@ -122,7 +123,7 @@ def ask_and_select_subtitles(info, auto_mode=False):
                 selected_langs = auto_langs
             print(Fore.GREEN + f"Автоматически выбраны автоматические субтитры: {', '.join(selected_langs)}" + Style.RESET_ALL)
         else:
-            sel = input(Fore.CYAN + "Введите языки для загрузки автоматических субтитров (например, 'en,ru'), '-' — не загружать (по умолчанию: en, ru): " + Style.RESET_ALL).strip()
+            sel = ask(Fore.CYAN + "Введите языки для загрузки автоматических субтитров (например, 'en,ru'), '-' — не загружать (по умолчанию: en, ru): " + Style.RESET_ALL).strip()
             if sel == '-':
                 print(Fore.YELLOW + "Загрузка субтитров отменена пользователем." + Style.RESET_ALL)
                 return None
@@ -147,13 +148,13 @@ def ask_and_select_subtitles(info, auto_mode=False):
     # Вопросы про автоматические субтитры - общие для обеих веток выбора:
     # автоматические языки добавляются и к вложенным, и сами по себе
     if write_automatic and not auto_mode:
-        norm_ans = input(Fore.CYAN + "Нормализовать автоматические субтитры (убрать перекрытия таймингов)? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+        norm_ans = ask(Fore.CYAN + "Нормализовать автоматические субтитры (убрать перекрытия таймингов)? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
         normalize_auto_subs = (norm_ans != "0")
         if normalize_auto_subs:
-            keep_ans = input(Fore.CYAN + "Сохранять оригинальные автоматические субтитры? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
+            keep_ans = ask(Fore.CYAN + "Сохранять оригинальные автоматические субтитры? (1 — да, 0 — нет, Enter = 0): " + Style.RESET_ALL).strip()
             keep_original_auto_subs = (keep_ans == "1")
         # --- Дописывать ли .auto к автоматическим субтитрам ---
-        auto_suffix_ans = input(Fore.CYAN + "Дописать суффикс .auto к автоматическим субтитрам? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+        auto_suffix_ans = ask(Fore.CYAN + "Дописать суффикс .auto к автоматическим субтитрам? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
         add_auto_suffix = (auto_suffix_ans != "0")
 
     print(Fore.GREEN + f"Выбранные языки субтитров: {', '.join(selected_langs)}" + Style.RESET_ALL)
@@ -182,7 +183,7 @@ def ask_and_select_subtitles(info, auto_mode=False):
         print(Fore.GREEN + f"Автоматически выбран формат субтитров: {sub_format}" + Style.RESET_ALL)
     else:
         print(Fore.CYAN + f"\nВ каком формате сохранить субтитры? ({'/'.join(sorted(available_formats))}, Enter = {default_format}): " + Style.RESET_ALL)
-        sub_format = input().strip().lower()
+        sub_format = ask().strip().lower()
         if not sub_format or sub_format not in available_formats:
             sub_format = default_format
 

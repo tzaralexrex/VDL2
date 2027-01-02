@@ -18,9 +18,15 @@
   open              - открыть папку журнала в проводнике/менеджере;
   help              - список подкоманд.
 
+Значения без вопросов (1.11.8) — для сред с закрытым вводом (PS Remoting
+/WinRM, перенаправленный ввод): vdl --log size set 50, name set ИМЯ,
+path set ПУТЬ, clear yes (удалить все журналы без подтверждения).
+
 Стартовая проверка check_log_size_on_start(): если при запуске журнал
 больше LOG_MAX_SIZE МБ - предупреждение и выбор (d - удалить,
 r - переименовать, Enter - оставить); в --auto - только предупреждение.
+При закрытом stdin (ui.stdin_dead) действие по умолчанию - «оставить», —
+с подсказкой, как почистить журнал без вопросов.
 """
 
 import re
@@ -33,6 +39,7 @@ from .deps import Fore, Style
 from .fs_utils import open_in_file_manager
 from .modes import SETTINGS_FILE
 from .settings import update_setting
+from .ui import ask, stdin_dead
 
 MB = 1024 * 1024
 
@@ -40,6 +47,10 @@ MB = 1024 * 1024
 LOG_SUBCOMMANDS = frozenset((
     'size', 'name', 'path', 'delete', 'clear', 'rename', 'view', 'open', 'help',
 ))
+
+# Токен подтверждения после clear: vdl --log clear yes — удалить все
+# журналы без вопроса (1.11.8; для WinRM и других сред с закрытым вводом)
+CLEAR_FORCE_TOKENS = frozenset(('yes', 'y', 'д', 'да', 'force'))
 
 
 def format_size(num_bytes):
@@ -130,8 +141,10 @@ def _select_log_folder(terminal):
         except Exception:
             pass  # нет графической среды (headless) - спросим в терминале
     try:
-        raw = input(f"Папка журнала (Enter - оставить {current}): ").strip()
-    except (EOFError, KeyboardInterrupt):
+        # 1.11.8: закрытый stdin (WinRM/перенаправление) — не тихая отмена,
+        # а возвращение None: вызывающий печатает подсказку про path set ПУТЬ
+        raw = ask(f"Папка журнала (Enter - оставить {current}): ").strip()
+    except KeyboardInterrupt:
         print()
         return None
     if not raw:
@@ -142,36 +155,50 @@ def _select_log_folder(terminal):
     return folder
 
 
-def _cmd_size_set():
+def _cmd_size_set(value=None):
+    """Лимит размера журнала. value — из командной строки
+    (vdl --log size set 50), None — спросить интерактивно (1.11.8)."""
+    if value is None:
+        try:
+            raw = ask("Новый предельный размер журнала, МБ (0 - не проверять; Enter - отмена): ").strip()
+        except KeyboardInterrupt:
+            print()
+            return
+        if not raw:
+            print("Отмена.")
+            if stdin_dead():
+                print(Fore.CYAN + "Без вопроса: vdl --log size set <МБ>" + Style.RESET_ALL)
+            return
+    else:
+        raw = str(value).strip()
     try:
-        raw = input("Новый предельный размер журнала, МБ (0 - не проверять; Enter - отмена): ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return
-    if not raw:
-        print("Отмена.")
-        return
-    try:
-        value = int(raw, 10)
+        new_value = int(raw, 10)
     except ValueError:
         print(Fore.RED + "[!] Нужно целое число МБ - не изменено." + Style.RESET_ALL)
         return
-    if value < 0:
+    if new_value < 0:
         print(Fore.RED + "[!] Отрицательное число не допускается - не изменено." + Style.RESET_ALL)
         return
-    update_setting('LOG_MAX_SIZE', value)
-    print(Fore.GREEN + f"Сохранено: LOG_MAX_SIZE = {value} МБ ({SETTINGS_FILE})." + Style.RESET_ALL)
+    update_setting('LOG_MAX_SIZE', new_value)
+    print(Fore.GREEN + f"Сохранено: LOG_MAX_SIZE = {new_value} МБ ({SETTINGS_FILE})." + Style.RESET_ALL)
 
 
-def _cmd_name_set():
-    try:
-        raw = input(f"Имя файла журнала (сейчас {cfg.DEBUG_FILE}; Enter - отмена): ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return
-    if not raw:
-        print("Отмена.")
-        return
+def _cmd_name_set(value=None):
+    """Имя файла журнала. value — из командной строки
+    (vdl --log name set ИМЯ), None — спросить интерактивно (1.11.8)."""
+    if value is None:
+        try:
+            raw = ask(f"Имя файла журнала (сейчас {cfg.DEBUG_FILE}; Enter - отмена): ").strip()
+        except KeyboardInterrupt:
+            print()
+            return
+        if not raw:
+            print("Отмена.")
+            if stdin_dead():
+                print(Fore.CYAN + "Без вопроса: vdl --log name set <имя>" + Style.RESET_ALL)
+            return
+    else:
+        raw = str(value).strip()
     if not raw or re.search(r'[\\/:"<>|*?]', raw) or raw in ('.', '..'):
         print(Fore.RED + "[!] Имя не должно содержать путь (/, \\, :, * и др.) - не изменено." + Style.RESET_ALL)
         return
@@ -180,12 +207,26 @@ def _cmd_name_set():
     print("Файл со старым именем останется в папке журнала; убрать его: vdl --log clear.")
 
 
-def _cmd_path_set(terminal):
+def _cmd_path_set(value=None, terminal=False):
+    """Папка журнала. value — путь из командной строки (vdl --log path set ПУТЬ;
+    работает без диалогов и ввода — для закрытого stdin), None — диалог/ввод
+    (1.11.8)."""
     print("\n" + Fore.CYAN + "Выбор папки ЖУРНАЛА ОТЛАДКИ (это НЕ папка сохранения видео!)" + Style.RESET_ALL)
-    folder = _select_log_folder(terminal)
-    if folder is None:
-        print("Отмена.")
-        return
+    if value is not None:
+        raw = str(value).strip().strip('"')  # пути из PowerShell копируются в кавычках
+        if not raw:
+            print(Fore.RED + "[!] Путь не указан: vdl --log path set <путь>" + Style.RESET_ALL)
+            return
+        folder = Path(raw).expanduser()
+        if not folder.is_absolute():
+            folder = (Path.cwd() / folder).resolve()
+    else:
+        folder = _select_log_folder(terminal)
+        if folder is None:
+            print("Отмена.")
+            if stdin_dead():
+                print(Fore.CYAN + "Без вопроса: vdl --log path set <путь>" + Style.RESET_ALL)
+            return
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -196,8 +237,10 @@ def _cmd_path_set(terminal):
     print(f"Новый журнал: {folder / cfg.DEBUG_FILE}")
 
 
-def _cmd_clear():
-    """Удаление ВСЕХ журналов (*.log) в папке журнала - с подтверждением."""
+def _cmd_clear(force=False):
+    """Удаление ВСЕХ журналов (*.log) в папке журнала.
+    force=True — подтверждение получено ключом (vdl --log clear yes),
+    без вопроса — для сред с закрытым вводом (1.11.8)."""
     folder = logger.log_file_path().resolve().parent
     try:
         files = sorted(p for p in folder.glob('*.log') if p.is_file())
@@ -216,14 +259,19 @@ def _cmd_clear():
         except OSError:
             print(f"  {p.name}  (размер неизвестен)")
     print(f"Всего: {len(files)} файлов, {format_size(total)}.")
-    try:
-        ans = input("Удалить все? (y - да, Enter/n - нет): ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return
-    if ans not in ('y', 'yes', 'д', 'да'):
-        print("Отмена.")
-        return
+    if not force:
+        try:
+            ans = ask("Удалить все? (y - да, Enter/n - нет): ").strip().lower()
+        except KeyboardInterrupt:
+            print()
+            return
+        if ans not in ('y', 'yes', 'д', 'да'):
+            # 1.11.8 (репорт 2027-01-02): закрытый stdin молча «съедал» вопрос —
+            # теперь отмена видна и печатается безинтерактивный вариант
+            print("Отмена.")
+            if stdin_dead():
+                print(Fore.CYAN + "Без вопроса: vdl --log clear yes" + Style.RESET_ALL)
+            return
     removed = 0
     for p in files:
         try:
@@ -279,47 +327,60 @@ def _cmd_open():
 def _print_subcommands():
     print("Подкоманды (vdl --log ПОДКОМАНДА [ПАРАМЕТР]):")
     print("  (без параметров)  - путь, размер и лимит журнала")
-    print("  size [set]        - размер и лимит / установить новый лимит, МБ")
-    print("  name [set]        - имя файла журнала / установить новое имя")
-    print("  path [set]        - папка журнала / выбрать новую (НЕ папка видео)")
+    print("  size [set [МБ]]   - размер и лимит / установить новый лимит, МБ")
+    print("  name [set [ИМЯ]]  - имя файла журнала / установить новое имя")
+    print("  path [set [ПУТЬ]] - папка журнала / выбрать новую (НЕ папка видео)")
     print("  delete            - удалить текущий журнал")
     print("  rename            - сохранить текущий журнал с датой в имени")
-    print("  clear             - удалить все журналы (*.log), с подтверждением")
+    print("  clear [yes]       - удалить все журналы (*.log); yes - без подтверждения")
     print("  view [N]          - последние N строк (по умолчанию 30)")
     print("  open              - открыть папку журнала в проводнике")
     print("  help              - этот список")
+    print("Значение сразу в команде (size set 50, name set x.log, path set C:\\ПАПКА,"
+          " clear yes) работает без вопросов — для удалённых сеансов и скриптов.")
 
 
 def run_log_command(params, terminal=False):
     """
     Обрабатывает ключ --log/--logs: params - список из командной строки
-    (подкоманда и, возможно, параметр). Печатает результат и возвращается;
-    вызывающая сторона (main) после этого завершается, если ссылки нет.
+    (подкоманда, параметр и, для set-подкоманд, ЗНАЧЕНИЕ - 1.11.8).
+    Печатает результат и возвращается; вызывающая сторона (main) после
+    этого завершается, если ссылки нет.
     """
     params = [str(p) for p in (params or [])]
     sub = params[0].lower() if params else ''
-    if len(params) > 2:
-        print(Fore.YELLOW + f"[!] Лишние параметры после --log проигнорированы: {' '.join(params[2:])}" + Style.RESET_ALL)
-    arg = params[1] if len(params) > 1 else ''
+    # size/name/path допускают третий токен-значение (size set 50),
+    # clear - второй (clear yes), view - число строк: всё сверх - лишнее
+    max_params = 3 if sub in ('size', 'name', 'path') else 2
+    if len(params) > max_params:
+        print(Fore.YELLOW + f"[!] Лишние параметры после --log проигнорированы: {' '.join(params[max_params:])}" + Style.RESET_ALL)
+    arg = (params[1] if len(params) > 1 else '').lower()
+    value = params[2] if len(params) > 2 else None
 
     if sub == '':
         print_log_info()
         print("Подкоманды журнала: vdl --log help")
     elif sub == 'size':
         if arg == 'set':
-            _cmd_size_set()
+            _cmd_size_set(value)
+        elif arg:
+            print(Fore.YELLOW + f"[!] Параметр «{arg}» не распознан; значение задаётся так: vdl --log size set <МБ>" + Style.RESET_ALL)
         else:
             print_log_info()
     elif sub == 'name':
         if arg == 'set':
-            _cmd_name_set()
+            _cmd_name_set(value)
+        elif arg:
+            print(Fore.YELLOW + f"[!] Параметр «{arg}» не распознан; имя задаётся так: vdl --log name set <имя>" + Style.RESET_ALL)
         else:
             print(f"Имя файла журнала: {cfg.DEBUG_FILE}")
             print(f"Папка: {logger.log_file_path().resolve().parent}")
             print("Сменить: vdl --log name set")
     elif sub == 'path':
         if arg == 'set':
-            _cmd_path_set(terminal)
+            _cmd_path_set(value, terminal)
+        elif arg:
+            print(Fore.YELLOW + f"[!] Параметр «{arg}» не распознан; папка задаётся так: vdl --log path set <путь>" + Style.RESET_ALL)
         else:
             print(f"Папка журнала: {logger.log_file_path().resolve().parent}")
             print(f"Сейчас журнал: {logger.log_file_path().resolve()}")
@@ -329,7 +390,14 @@ def run_log_command(params, terminal=False):
     elif sub == 'rename':
         _rename_log(logger.log_file_path())
     elif sub == 'clear':
-        _cmd_clear()
+        if not arg:
+            _cmd_clear()
+        elif arg in CLEAR_FORCE_TOKENS:
+            _cmd_clear(force=True)
+        else:
+            print(Fore.YELLOW + f"[!] Параметр «{arg}» после clear не распознан и проигнорирован"
+                  f" (без вопроса удаляет: vdl --log clear yes)." + Style.RESET_ALL)
+            _cmd_clear()
     elif sub == 'view':
         _cmd_view(arg)
     elif sub == 'open':
@@ -368,9 +436,13 @@ def check_log_size_on_start(auto=False):
         print("Авто-режим: файл не тронут. Очистить: vdl --log delete (или clear).")
         return
     try:
-        ans = input("d — удалить, r — переименовать (сохранить старый), Enter — оставить как есть: ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print()
+        ans = ask("d — удалить, r — переименовать (сохранить старый), Enter — оставить как есть: ").strip().lower()
+    except KeyboardInterrupt:
+        return
+    if stdin_dead():
+        # 1.11.8: закрытый stdin — вопрос получил «пустой» ответ, как Enter;
+        # файл оставлен, печатаем безинтерактивный способ очистки
+        print("Файл не тронут (ввод недоступен). Очистить: vdl --log delete (или clear yes).")
         return
     if ans == 'd':
         _delete_log(path)

@@ -5,6 +5,7 @@
 
 from .deps import Fore, Style
 from .logger import log_debug
+from .ui import ask
 
 import re
 
@@ -246,7 +247,7 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
     if auto_mode:
         v_choice = default_video
     else:
-        v_choice = input(
+        v_choice = ask(
             Fore.CYAN + f"Выберите видеоформат (Enter = {default_video}): "
             + Style.RESET_ALL
         ).strip()
@@ -271,7 +272,7 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
             + Style.RESET_ALL
         )
         if not auto_mode:
-            input(Fore.CYAN + "Enter для продолжения…" + Style.RESET_ALL)
+            ask(Fore.CYAN + "Enter для продолжения…" + Style.RESET_ALL)
     else:
         print("\n" + Fore.MAGENTA + "Доступные аудиоформаты:" + Style.RESET_ALL)
         for i, f in enumerate(audio_formats):
@@ -325,7 +326,7 @@ def choose_format(formats, auto_mode=False, bestvideo=False, bestaudio=False):
             if auto_mode:
                 a_choice = default_audio
             else:
-                a_choice = input(
+                a_choice = ask(
                     Fore.CYAN + f"Выберите аудио (Enter = {default_audio}): "
                     + Style.RESET_ALL
                 ).strip()

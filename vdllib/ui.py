@@ -1,6 +1,14 @@
 # -*- coding: utf-8 -*-
 # Интерактивный ввод: ожидание Enter/клавиш с таймаутом
 # Источник: vdl.py, бейзлайн коммит 5d487b5 (строки 2250-2314)
+#
+# 1.11.8: центральный ask() — все вопросы пользователю идут через него.
+# В средах с закрытым stdin (PS Remoting/WinRM — даже без psutil, когда
+# _detect_ps_remoting не распознал сеанс; перенаправленный ввод; пайп,
+# кончившийся посреди работы) input() мгновенно поднимает EOFError и
+# запрос «игнорируется». ask() ловит EOF: печатает одно пояснение,
+# запоминает состояние (state.STDIN_DEAD) и возвращает ответ по умолчанию
+# (обычно '' — как Enter); последующие вопросы не печатаются вовсе.
 
 import platform
 import sys
@@ -8,6 +16,42 @@ import time
 
 from . import state
 from .deps import Fore, Style
+from .logger import log_debug
+
+
+def stdin_dead():
+    """True — ввод уже известен как недоступный (первый EOF пойман в ask())."""
+    return state.STDIN_DEAD
+
+
+def _report_stdin_dead():
+    """Одноразовое пояснение при первом EOF на вопросе пользователю."""
+    if not state.STDIN_DEAD:
+        state.STDIN_DEAD = True
+        log_debug("stdin закрыт (EOF на вопросе пользователю): дальнейшие вопросы "
+                  "не задаются, применяются ответы по умолчанию (как Enter)")
+        print(Fore.YELLOW + "[!] Ввод недоступен: stdin закрыт (удалённый сеанс PS / "
+              "перенаправленный ввод). Дальнейшие вопросы не задаются — "
+              "применяются ответы по умолчанию (как Enter)." + Style.RESET_ALL)
+
+
+def ask(prompt='', default=''):
+    """
+    input() с защитой от закрытого stdin (1.11.8): WinRM, перенаправление,
+    пайп. EOF/OSError -> одно пояснение, state.STDIN_DEAD запоминается,
+    возвращается default (обычно '' — как Enter; у всех вопросов скрипта
+    Enter — безопасный вариант: подтверждения удаления по умолчанию «нет»,
+    меню — значения по умолчанию). KeyboardInterrupt НЕ глотается —
+    обработка Ctrl+C остаётся на вызывающих, как и раньше.
+    Уже известный закрытый stdin: сразу default, не печатая мёртвый вопрос.
+    """
+    if state.STDIN_DEAD:
+        return default
+    try:
+        return input(prompt)
+    except (EOFError, OSError, RuntimeError):
+        _report_stdin_dead()
+        return default
 
 # Охрана платформенных импортов (перенос из начала vdl.py)
 if state.system == "windows":

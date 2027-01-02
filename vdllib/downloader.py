@@ -22,6 +22,7 @@ from .logger import log_debug
 from .muxing import set_comment_tag
 from .netcall import run_interruptible
 from .subtitles import normalize_srt_file
+from .ui import ask, stdin_dead
 from .urlutils import check_url_exists
 from .video_info import get_video_info
 
@@ -300,7 +301,7 @@ def fallback_download(url):
             print(Fore.YELLOW + "\n[Fallback] Найдены прямые ссылки на потоки/файлы:" + Style.RESET_ALL)
             for idx, link in enumerate(playlist_links, 1):
                 print(f"{idx}: {link}")
-            sel = input(Fore.CYAN + "Скачать этот поток? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+            sel = ask(Fore.CYAN + "Скачать этот поток? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             if sel in ("", "1"):
                 try:
                     with yt_dlp.YoutubeDL(add_js_runtime({'outtmpl': '%(title)s.%(ext)s'})) as ydl:
@@ -355,7 +356,7 @@ def fallback_download(url):
 
             # --- Выбор номера для скачивания ---
             print(Fore.CYAN + "\nВведите номер(а) ссылки для скачивания (через запятую, пробелы, диапазоны через тире). Enter — отмена." + Style.RESET_ALL)
-            sel = input(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL).strip()
+            sel = ask(Fore.CYAN + "Ваш выбор: " + Style.RESET_ALL).strip()
             if not sel:
                 print(Fore.YELLOW + "Скачивание отменено пользователем." + Style.RESET_ALL)
                 return
@@ -1213,9 +1214,22 @@ def download_hls_fragments(m3u8_url, output_path, output_name, cookie_file_path=
             break   # сеть не дождались / ошибка не сетевая — вопрос пользователю
         if not success:
             print(Fore.RED + f"Не удалось скачать фрагмент {idx} после {max_retries} попыток." + Style.RESET_ALL)
+            # 1.11.8: при закрытом stdin (WinRM/перенаправление) ask() возвращает
+            # Enter-ответ «повторить» — без счётчика цикл повторялся бы бесконечно
+            # в необслуживаемом сеансе. Даём 3 автопаузы, затем чистое прерывание
+            # (запись в журнале докачки сохранена — vdl -r продолжит с этого
+            # же фрагмента, манифест переизвлекается заново).
+            dead_retries = 0
             while True:
-                user_input = input(Fore.CYAN + f"Повторить попытки для фрагмента {idx}? (1 — да, 0 — прервать, Enter = 1): " + Style.RESET_ALL).strip()
+                user_input = ask(Fore.CYAN + f"Повторить попытки для фрагмента {idx}? (1 — да, 0 — прервать, Enter = 1): " + Style.RESET_ALL).strip()
                 if user_input in ("", "1"):
+                    if stdin_dead():
+                        dead_retries += 1
+                        if dead_retries > 3:
+                            print(Fore.RED + f"Фрагмент {idx} не скачивается, ввод недоступен — прерываю закачку." + Style.RESET_ALL)
+                            print(Fore.YELLOW + "Запись о закачке сохранена: «vdl -r» продолжит её с этого же фрагмента." + Style.RESET_ALL)
+                            log_debug(f"Фрагмент {idx}: 3 автоповтора при закрытом stdin — прерывание закачки")
+                            return None
                     print(Fore.YELLOW + f"Повторяем попытки для фрагмента {idx}..." + Style.RESET_ALL)
                     # Снова пробуем max_retries раз
                     for attempt in range(1, max_retries + 1):

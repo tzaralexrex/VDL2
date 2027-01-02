@@ -11,6 +11,7 @@ from . import state
 from .config import InitialDir, LAST_DIR_FILE
 from .deps import Fore, Style
 from .logger import log_debug
+from .ui import ask
 from .modes import TECH_DIR
 
 # ctypes нужен для центрирования окна tkinter на Windows
@@ -176,7 +177,7 @@ def _select_output_folder_terminal():
     while True:
         default_folder = _default_terminal_folder()
         print(Fore.CYAN + f"Введите путь к папке для сохранения (Enter — использовать: {default_folder}): " + Style.RESET_ALL)
-        folder = input().strip()
+        folder = ask().strip()
         if not folder:
             folder_path = Path(default_folder).resolve()
             print(Fore.GREEN + f"Используется папка по умолчанию: {folder_path}" + Style.RESET_ALL)
@@ -189,7 +190,7 @@ def _select_output_folder_terminal():
             print(Fore.RED + "Путь содержит запрещённые символы. Попробуйте снова." + Style.RESET_ALL)
             continue
         if not folder_path.is_dir():
-            create_ans = input(Fore.CYAN + f"Папка '{folder_path}' не существует. Создать её? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
+            create_ans = ask(Fore.CYAN + f"Папка '{folder_path}' не существует. Создать её? (1 — да, 0 — нет, Enter = 1): " + Style.RESET_ALL).strip()
             if create_ans in ("", "1"):
                 try:
                     folder_path.mkdir(parents=True, exist_ok=True)
@@ -244,13 +245,13 @@ def ask_output_filename(default_name, output_path, output_format, auto_mode=Fals
             else:
                 return current_name
 
-        name_input = input(Fore.CYAN + "Введите имя файла (Enter — оставить по умолчанию): " + Style.RESET_ALL).strip()
+        name_input = ask(Fore.CYAN + "Введите имя файла (Enter — оставить по умолчанию): " + Style.RESET_ALL).strip()
 
         if not name_input:  # Пользователь нажал Enter, использует предложенное имя
             if Path(proposed_full_path).exists():
                 print(Fore.YELLOW + f"Файл '{current_name}.{output_format}' уже существует." + Style.RESET_ALL)
                 log_debug(f"Файл '{proposed_full_path}' существует. Запрос действия.")
-                choice = input(Fore.CYAN + "Перезаписать (0), выбрать другое имя (1), или добавить индекс (2)? (по умолчанию: 2): " + Style.RESET_ALL).strip()
+                choice = ask(Fore.CYAN + "Перезаписать (0), выбрать другое имя (1), или добавить индекс (2)? (по умолчанию: 2): " + Style.RESET_ALL).strip()
 
                 if choice == '0':
                     print(Fore.RED + f"ВНИМАНИЕ: Файл '{current_name}.{output_format}' будет перезаписан." + Style.RESET_ALL)
@@ -259,7 +260,7 @@ def ask_output_filename(default_name, output_path, output_format, auto_mode=Fals
                 elif choice == '1':
                     # Предлагаем пользователю ввести новое имя
                     print(Fore.CYAN + "Введите новое имя файла: " + Style.RESET_ALL)
-                    new_name = input().strip()
+                    new_name = ask().strip()
                     log_debug(f"Выбрано: ввести новое имя. Введено: '{new_name}'.")
                     if new_name:
                         current_name = new_name
@@ -288,7 +289,7 @@ def ask_output_filename(default_name, output_path, output_format, auto_mode=Fals
             if new_full_path.exists():
                 print(Fore.YELLOW + f"Файл '{new_full_path}' уже существует." + Style.RESET_ALL)
                 log_debug(f"Новое имя '{new_full_path}' уже существует. Запрос действия.")
-                choice = input(Fore.CYAN + "Перезаписать (0), выбрать другое имя (1), или добавить индекс (2)? (по умолчанию: 2): " + Style.RESET_ALL).strip()
+                choice = ask(Fore.CYAN + "Перезаписать (0), выбрать другое имя (1), или добавить индекс (2)? (по умолчанию: 2): " + Style.RESET_ALL).strip()
 
                 if choice == '0':
                     print(Fore.RED + f"ВНИМАНИЕ: Файл '{new_full_path}' будет перезаписан." + Style.RESET_ALL)
@@ -353,7 +354,7 @@ def ask_output_format(default_format, auto_mode=False, subtitle_options=None, ha
         log_debug(f"Выбран формат по умолчанию: {default_format} (auto_mode)")
         return default_format
         
-    choice = input(Fore.CYAN + f"Номер формата (по умолчанию {default_format_index}: {default_format}): " + Style.RESET_ALL).strip()
+    choice = ask(Fore.CYAN + f"Номер формата (по умолчанию {default_format_index}: {default_format}): " + Style.RESET_ALL).strip()
     if not choice:
         print(Fore.GREEN + f"Использование формата по умолчанию: {default_format}" + Style.RESET_ALL)
         log_debug(f"Выбран формат по умолчанию: {default_format}")
